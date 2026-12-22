@@ -8,3 +8,7 @@ __pycache__/
 *.py[cod]
 node_modules/
 .next/
+verify/logs/
+verify/last_results.json
+verify/last_failures.txt
+verify/NEXT_PROMPT.md
