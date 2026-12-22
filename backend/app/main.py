@@ -1,7 +1,10 @@
+import logging
+
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from sqlalchemy.exc import OperationalError
 
 from app.config import settings
 from app.errors import ApiError
@@ -10,11 +13,15 @@ from app.db import engine
 from app.models import Base
 
 app = FastAPI(title="Twiggy Genie API")
+logger = logging.getLogger(__name__)
 
 
 @app.on_event("startup")
 def create_tables() -> None:
-    Base.metadata.create_all(engine)
+    try:
+        Base.metadata.create_all(engine)
+    except OperationalError:
+        logger.exception("Database unavailable during startup; database-independent routes remain available")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.cors_origin_list,
