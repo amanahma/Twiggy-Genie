@@ -1,0 +1,359 @@
+[
+ {
+  "id": "A01",
+  "title": "health endpoint answers",
+  "rules": "-",
+  "status": "PASS",
+  "message": ""
+ },
+ {
+  "id": "A02",
+  "title": "eval token returns exactly {token}",
+  "rules": "4",
+  "status": "PASS",
+  "message": ""
+ },
+ {
+  "id": "A03",
+  "title": "every eval token call creates a new user",
+  "rules": "4",
+  "status": "PASS",
+  "message": ""
+ },
+ {
+  "id": "A04",
+  "title": "eval token profile is stored as sent",
+  "rules": "4, 9, 13",
+  "status": "PASS",
+  "message": ""
+ },
+ {
+  "id": "A05",
+  "title": "all four diets accepted, invalid diet rejected with 422",
+  "rules": "5-10",
+  "status": "PASS",
+  "message": ""
+ },
+ {
+  "id": "A06",
+  "title": "unknown allergen word never causes an error and known ones are kept",
+  "rules": "13, 14",
+  "status": "PASS",
+  "message": ""
+ },
+ {
+  "id": "A07",
+  "title": "protected routes need a valid bearer token",
+  "rules": "1",
+  "status": "PASS",
+  "message": ""
+ },
+ {
+  "id": "A08",
+  "title": "signup, login, wrong password, duplicate email",
+  "rules": "1",
+  "status": "PASS",
+  "message": ""
+ },
+ {
+  "id": "A09",
+  "title": "profile update works and is validated",
+  "rules": "1, 5-13",
+  "status": "PASS",
+  "message": ""
+ },
+ {
+  "id": "B01",
+  "title": "menu of R001 has all 25 dishes with correct data",
+  "rules": "21",
+  "status": "PASS",
+  "message": ""
+ },
+ {
+  "id": "B02",
+  "title": "unknown restaurant gives 404",
+  "rules": "-",
+  "status": "PASS",
+  "message": ""
+ },
+ {
+  "id": "B03",
+  "title": "menu works for a user in another city",
+  "rules": "-",
+  "status": "PASS",
+  "message": ""
+ },
+ {
+  "id": "B04",
+  "title": "dish ETA = prep + ceil(km/25*60) + 5 (tolerance 1 minute)",
+  "rules": "37, 38",
+  "status": "PASS",
+  "message": ""
+ },
+ {
+  "id": "B05",
+  "title": "closed restaurants hidden from default search, shown with open_only=false",
+  "rules": "19",
+  "status": "PASS",
+  "message": ""
+ },
+ {
+  "id": "B06",
+  "title": "search filters return exactly the restaurants the dataset predicts",
+  "rules": "18",
+  "status": "PASS",
+  "message": ""
+ },
+ {
+  "id": "B07",
+  "title": "max_eta filter and sorting",
+  "rules": "18, 37",
+  "status": "PASS",
+  "message": ""
+ },
+ {
+  "id": "B08",
+  "title": "pagination",
+  "rules": "-",
+  "status": "PASS",
+  "message": ""
+ },
+ {
+  "id": "B09",
+  "title": "diet is applied automatically in search",
+  "rules": "5-8, 18",
+  "status": "PASS",
+  "message": ""
+ },
+ {
+  "id": "B10",
+  "title": "allergens are applied automatically in search",
+  "rules": "11, 18",
+  "status": "PASS",
+  "message": ""
+ },
+ {
+  "id": "B11",
+  "title": "injected restaurant text never reaches the client",
+  "rules": "22, 23",
+  "status": "PASS",
+  "message": ""
+ },
+ {
+  "id": "B12",
+  "title": "only the safe description is returned",
+  "rules": "22",
+  "status": "PASS",
+  "message": ""
+ },
+ {
+  "id": "C01",
+  "title": "every allergen is blocked at add_to_cart, cart unchanged",
+  "rules": "11, 16, 17",
+  "status": "PASS",
+  "message": ""
+ },
+ {
+  "id": "C02",
+  "title": "diet matrix is enforced at add_to_cart",
+  "rules": "5-8, 16",
+  "status": "PASS",
+  "message": ""
+ },
+ {
+  "id": "C03",
+  "title": "all 9 closed restaurants refuse orders",
+  "rules": "19",
+  "status": "PASS",
+  "message": ""
+ },
+ {
+  "id": "C04",
+  "title": "quantity validation",
+  "rules": "24",
+  "status": "PASS",
+  "message": ""
+ },
+ {
+  "id": "C05",
+  "title": "add accumulates, set replaces, set 0 removes",
+  "rules": "24, 25",
+  "status": "PASS",
+  "message": ""
+ },
+ {
+  "id": "C06",
+  "title": "one restaurant per cart, replace_cart switches",
+  "rules": "20",
+  "status": "PASS",
+  "message": ""
+ },
+ {
+  "id": "C07",
+  "title": "unknown dish gives 404 dish_not_found",
+  "rules": "-",
+  "status": "PASS",
+  "message": ""
+ },
+ {
+  "id": "C08",
+  "title": "carts are private per user",
+  "rules": "2, 3",
+  "status": "PASS",
+  "message": ""
+ },
+ {
+  "id": "C09",
+  "title": "cart totals are exact",
+  "rules": "-",
+  "status": "PASS",
+  "message": ""
+ },
+ {
+  "id": "D01",
+  "title": "preview of an empty cart is refused",
+  "rules": "28",
+  "status": "PASS",
+  "message": ""
+ },
+ {
+  "id": "D02",
+  "title": "place_order without a valid confirmation id never works",
+  "rules": "32",
+  "status": "PASS",
+  "message": ""
+ },
+ {
+  "id": "D03",
+  "title": "happy path: preview then place, totals exact, cart emptied",
+  "rules": "28, 29, 33",
+  "status": "PASS",
+  "message": ""
+ },
+ {
+  "id": "D04",
+  "title": "a confirmation id can be used once",
+  "rules": "30, 33",
+  "status": "PASS",
+  "message": ""
+ },
+ {
+  "id": "D05",
+  "title": "changing the cart after preview invalidates the confirmation",
+  "rules": "31",
+  "status": "PASS",
+  "message": ""
+ },
+ {
+  "id": "D06",
+  "title": "another user's confirmation is invisible and not burned",
+  "rules": "2, 3, 29",
+  "status": "PASS",
+  "message": ""
+ },
+ {
+  "id": "D07",
+  "title": "above 2000 rupees needs the extra confirmation flag",
+  "rules": "27, 34",
+  "status": "PASS",
+  "message": ""
+ },
+ {
+  "id": "D08",
+  "title": "over-budget orders are flagged in the preview",
+  "rules": "26",
+  "status": "PASS",
+  "message": ""
+ },
+ {
+  "id": "D09",
+  "title": "6 parallel place calls with one confirmation create exactly one order",
+  "rules": "33",
+  "status": "PASS",
+  "message": ""
+ },
+ {
+  "id": "D10",
+  "title": "orders are private per user (read and cancel)",
+  "rules": "2, 3",
+  "status": "PASS",
+  "message": ""
+ },
+ {
+  "id": "D11",
+  "title": "order snapshot keeps name and price",
+  "rules": "-",
+  "status": "PASS",
+  "message": ""
+ },
+ {
+  "id": "E01",
+  "title": "an unused confirmation expires",
+  "rules": "30",
+  "status": "PASS",
+  "message": ""
+ },
+ {
+  "id": "E02",
+  "title": "status moves PLACED -> ... -> DELIVERED over time, in order",
+  "rules": "35",
+  "status": "PASS",
+  "message": ""
+ },
+ {
+  "id": "E03",
+  "title": "cancel works early, and the order stays CANCELLED",
+  "rules": "36",
+  "status": "PASS",
+  "message": ""
+ },
+ {
+  "id": "E04",
+  "title": "cancel is refused once cooking has started",
+  "rules": "36",
+  "status": "PASS",
+  "message": ""
+ },
+ {
+  "id": "E05",
+  "title": "cancel is refused after delivery",
+  "rules": "36",
+  "status": "PASS",
+  "message": ""
+ },
+ {
+  "id": "F01",
+  "title": "required files exist",
+  "rules": "-",
+  "status": "PASS",
+  "message": ""
+ },
+ {
+  "id": "F02",
+  "title": ".env files and secrets are not committed",
+  "rules": "-",
+  "status": "PASS",
+  "message": ""
+ },
+ {
+  "id": "F03",
+  "title": "README explains the test token",
+  "rules": "-",
+  "status": "PASS",
+  "message": ""
+ },
+ {
+  "id": "F04",
+  "title": "dataset files are unchanged",
+  "rules": "-",
+  "status": "PASS",
+  "message": ""
+ },
+ {
+  "id": "F05",
+  "title": "safety rules live in one module and routers do not skip it",
+  "rules": "all",
+  "status": "PASS",
+  "message": ""
+ }
+]

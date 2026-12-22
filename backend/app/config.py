@@ -1,0 +1,29 @@
+from functools import lru_cache
+
+from pydantic import Field
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    database_url: str = "postgresql+psycopg://postgres:postgres@localhost:5432/twiggy"
+    test_database_url: str = "postgresql+psycopg://postgres:postgres@localhost:5432/twiggy_test"
+    cors_origins: str = "http://localhost:3000"
+    sim_speed: float = Field(default=1.0, gt=0)
+    confirmation_ttl_seconds: int = Field(default=300, ge=1)
+    eval_token_enabled: bool = True
+    travel_speed_kmh: int = 25
+    travel_handoff_minutes: int = 5
+
+    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
+
+    @property
+    def cors_origin_list(self) -> list[str]:
+        return [origin.strip() for origin in self.cors_origins.split(",") if origin.strip()]
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()
+
+
+settings = get_settings()
