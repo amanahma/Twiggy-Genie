@@ -1,0 +1,18 @@
+services:
+  - type: web
+    name: twiggy-genie
+    runtime: docker
+    dockerfilePath: ./backend/Dockerfile
+    dockerContext: .
+    healthCheckPath: /api/health
+    envVars:
+      - key: DATABASE_URL
+        sync: false
+      - key: SIM_SPEED
+        value: "1"
+      - key: CONFIRMATION_TTL_SECONDS
+        value: "300"
+      - key: EVAL_TOKEN_ENABLED
+        value: "true"
+      - key: CORS_ORIGINS
+        sync: false

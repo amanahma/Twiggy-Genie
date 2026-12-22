@@ -103,3 +103,64 @@ Start the backend, then run:
 set PYTHONPATH=backend
 python backend/scripts/smoke_test.py http://localhost:8000
 ```
+
+## Deployment
+
+### Neon setup
+
+Create a Neon PostgreSQL database and copy its connection string. Neon URLs may use `postgres://` or
+`postgresql://`; the backend converts them to `postgresql+psycopg://` automatically and preserves
+`sslmode=require`.
+
+Set the following environment variables in your deployment dashboard:
+
+| Variable | Purpose | Example |
+|---|---|---|
+| `DATABASE_URL` | Production PostgreSQL connection string | Neon dashboard value |
+| `CORS_ORIGINS` | Comma-separated allowed browser origins | `https://your-app.example` |
+| `SIM_SPEED` | Simulated time multiplier | `1` |
+| `CONFIRMATION_TTL_SECONDS` | Confirmation lifetime in seconds | `300` |
+| `EVAL_TOKEN_ENABLED` | Enables `POST /api/eval/token` | `true` |
+| `PORT` | Platform-assigned web port | Set automatically by Render |
+
+### Seed once against production
+
+From your own terminal, after setting the Neon connection string, seed once:
+
+```bash
+DATABASE_URL="<neon connection string>" python backend/scripts/seed.py
+```
+
+Do not commit or paste the real connection string.
+
+### Render
+
+Create a Render Web Service from this repository using `render.yaml` or the Dockerfile.
+Render should build `backend/Dockerfile`, expose the health check at `/api/health`, and set
+`DATABASE_URL` as a private dashboard value.
+
+### Live test token
+
+```bash
+curl -X POST https://<my-url>/api/eval/token \
+  -H "Content-Type: application/json" \
+  -d '{"diet":"veg","allergens":["peanut"],"city":"Pune","budget":400}'
+```
+
+Use the returned token as `Authorization: Bearer <token>`.
+
+Run the deployment smoke check:
+
+```bash
+bash scripts/deploy_check.sh https://<my-url>
+```
+
+For live API-only verification:
+
+```bash
+python verify/verify_phase1.py --base https://<my-url> --data twiggy_genie_v1 --repo . --only A
+python verify/verify_phase1.py --base https://<my-url> --data twiggy_genie_v1 --repo . --only B
+```
+
+The fast-clock confirmation/status checks E01-E05 require local servers and are not appropriate
+for a live normal-clock deployment.

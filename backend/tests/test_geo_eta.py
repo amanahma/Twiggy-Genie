@@ -1,5 +1,6 @@
 from app.geo import haversine_km, travel_minutes
 from app.services.orders import compute_status
+from app.config import Settings
 
 
 def test_haversine_and_travel():
@@ -17,3 +18,9 @@ def test_status_table():
     for minutes, expected in cases:
         now = placed + timedelta(minutes=minutes)
         assert compute_status(placed, now, prep, eta, None, 1.0) == expected
+
+
+def test_database_url_neon_normalization(monkeypatch):
+    monkeypatch.setenv("DATABASE_URL", "postgres://user@host/db?sslmode=require")
+    settings = Settings()
+    assert settings.database_url == "postgresql+psycopg://user@host/db?sslmode=require"
