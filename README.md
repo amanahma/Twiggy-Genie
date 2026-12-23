@@ -1,6 +1,6 @@
 # Twiggy Genie
 
-Twiggy Genie is a Phase 1 food commerce backend and web UI. It exposes the catalog, profile, cart, preview, order and status APIs. It does not include the later MCP server or Genie agent.
+Twiggy Genie is a food-ordering app with a catalog, profile, cart, order APIs, an MCP server, and Genie, a streaming chat assistant.
 
 ## MCP server
 
@@ -49,6 +49,40 @@ For Cursor, configure `mcp.json` with:
 ```json
 {"mcpServers":{"twiggy":{"url":"https://<host>/mcp","headers":{"Authorization":"Bearer <token>"}}}}
 ```
+
+## Genie chat
+
+Genie is the streaming food-ordering assistant at `/genie`. It calls the same seven safe MCP tools as other clients using the current user's bearer token. The model can search restaurants, inspect menus, edit the cart, and prepare a preview, but it never receives `place_order`. The server-side gate places an order only after a clear typed confirmation or the Confirm button; orders above ₹2,000 need a second explicit confirmation. Diet, allergen, restaurant availability, cart, expiry and single-use rules remain enforced by the existing services.
+
+The chat and order tracker use Server-Sent Events:
+
+| Event | Meaning |
+|---|---|
+| `conversation` | Conversation id for continuing the chat |
+| `tools_offered` | Local scripted-test list of the seven model tools; not sent in production |
+| `token` | Streamed assistant text |
+| `tool_call`, `tool_result` | Tool trace, including status and human summary |
+| `cart` | Current cart after a cart operation or order placement |
+| `preview`, `needs_confirmation` | Server-created order preview and required confirmation stage |
+| `order` | Successful order placed by the server gate |
+| `status` | Current order status from `/api/orders/{id}/events` |
+| `error` | Safe user-facing error code and message |
+| `done` | Turn metrics, including tool/model calls and token usage |
+
+### Configure and try Genie
+
+Set `GROQ_API_KEY` in the deployment host's environment dashboard (for Render, the Web Service's Environment page). Do not commit the key or put it in frontend configuration. The backend reads `GROQ_MODEL`, defaulting to `llama-3.3-70b-versatile`; set a compatible tool-calling model in the dashboard if needed.
+
+For local use, add the key to the git-ignored backend `.env`, then start the backend and frontend using the setup commands below and sign in at `http://localhost:3000/genie`. `GENIE_TEST_MODE` is for local scripted testing only: leave it unset or `0` in production. In test mode, API requests can include `test_script` to exercise the exact tool loop and confirmation gate without calling Groq.
+
+| Variable | Purpose | Default |
+|---|---|---|
+| `GROQ_API_KEY` | Groq API key; required for real model turns | unset |
+| `GROQ_MODEL` | Groq tool-calling model | `llama-3.3-70b-versatile` |
+| `GENIE_TEST_MODE` | Enables local `test_script` requests | `false` |
+| `GENIE_MAX_STEPS` | Maximum model/tool-loop steps per turn | `8` |
+| `GENIE_RATE_LIMIT_PER_MIN` | Per-user chat requests per minute | `30` |
+| `MCP_INTERNAL_URL` | Internal authenticated MCP endpoint | `http://127.0.0.1:8000/mcp` |
 
 ## Prerequisites
 
@@ -110,7 +144,9 @@ curl http://localhost:8000/api/me ^
 - `POST /api/orders`
 - `GET /api/orders`
 - `GET /api/orders/{id}`
+- `GET /api/orders/{id}/events`
 - `POST /api/orders/{id}/cancel`
+- `POST /api/genie/chat`
 - `GET /api/health`
 
 ## ETA formula
