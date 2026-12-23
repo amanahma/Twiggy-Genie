@@ -1,13 +1,23 @@
 import uuid
+import asyncio
+import json
+import time
 
 from fastapi import APIRouter, Depends
+from fastapi.responses import StreamingResponse
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.db import get_session
+from app.clock import now
+from app.config import settings
+from app.db import SessionLocal, get_session
+from app.errors import ApiError
+from app.models import Order
 from app.schemas import PlaceOrderInput
 from app.security import current_user
 from app.services.orders import (
     cancel_order,
+    compute_status,
     create_preview,
     get_order,
     list_orders,
@@ -63,3 +73,54 @@ def cancel(order_id: uuid.UUID, auth=Depends(current_user), session: Session = D
     except Exception:
         session.rollback()
         raise
+
+
+def _sse(event: str, data: dict) -> str:
+    return f"event: {event}\ndata: {json.dumps(data, separators=(',', ':'))}\n\n"
+
+
+@router.get("/{order_id}/events")
+def order_events(order_id: uuid.UUID, auth=Depends(current_user), session: Session = Depends(get_session)):
+    user, _, _ = auth
+    initial = session.execute(
+        select(Order).where(
+            Order.id == order_id,
+            Order.user_id == user.id,
+        )
+    ).scalar_one_or_none()
+    if initial is None:
+        raise ApiError(404, "order_not_found", "order not found")
+    order_id_value = initial.id
+    user_id = user.id
+
+    async def stream():
+        started = time.monotonic()
+        last_status = None
+        last_keepalive = started
+        while time.monotonic() - started < 20 * 60:
+            with SessionLocal() as db:
+                order = db.get(Order, order_id_value)
+                if order is None or order.user_id != user_id:
+                    return
+                status = compute_status(
+                    order.placed_at, now(), order.prep_minutes, order.eta_minutes,
+                    order.cancelled_at, settings.sim_speed,
+                )
+                if status != last_status:
+                    from app.services.orders import order_response
+                    payload = order_response(db, order)
+                    yield _sse("status", {
+                        "status": status,
+                        "minutes_remaining": payload["minutes_remaining"],
+                        "timeline": payload["timeline"],
+                    })
+                    last_status = status
+                    if status in {"DELIVERED", "CANCELLED"}:
+                        return
+            current = time.monotonic()
+            if current - last_keepalive >= 15:
+                yield ": keep-alive\n\n"
+                last_keepalive = current
+            await asyncio.sleep(1)
+
+    return StreamingResponse(stream(), media_type="text/event-stream", headers={"Cache-Control": "no-cache"})

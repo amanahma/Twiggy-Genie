@@ -1,5 +1,8 @@
 import os
+import socket
 import sys
+import threading
+import time
 from collections.abc import Generator
 from pathlib import Path
 
@@ -39,7 +42,7 @@ def create_database_tables() -> Generator[None, None, None]:
 @pytest.fixture(autouse=True)
 def clean_user_tables() -> Generator[None, None, None]:
     with test_db_engine.begin() as connection:
-        connection.execute(text("TRUNCATE order_items, orders, confirmations, cart_items, carts, api_tokens, profiles, users RESTART IDENTITY CASCADE"))
+        connection.execute(text("TRUNCATE genie_conversations, order_items, orders, confirmations, cart_items, carts, api_tokens, profiles, users RESTART IDENTITY CASCADE"))
     yield
 
 
@@ -59,6 +62,47 @@ def client() -> Generator[TestClient, None, None]:
     with TestClient(app) as test_client:
         yield test_client
     app.dependency_overrides.clear()
+
+
+@pytest.fixture(scope="session")
+def genie_mcp_url(test_engine) -> Generator[str, None, None]:
+    import uvicorn
+
+    from app import mcp_auth, mcp_server
+
+    test_sessions = sessionmaker(bind=test_db_engine, autoflush=False, expire_on_commit=False)
+    original_auth_sessions = mcp_auth.SessionLocal
+    original_tool_sessions = mcp_server.SessionLocal
+    mcp_auth.SessionLocal = test_sessions
+    mcp_server.SessionLocal = test_sessions
+
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    sock.bind(("127.0.0.1", 0))
+    sock.listen(128)
+    port = sock.getsockname()[1]
+    server = uvicorn.Server(uvicorn.Config(app, log_level="warning", lifespan="on", access_log=False))
+    thread = threading.Thread(target=server.run, kwargs={"sockets": [sock]}, daemon=True)
+    thread.start()
+    deadline = time.monotonic() + 20
+    while not server.started and time.monotonic() < deadline:
+        if not thread.is_alive():
+            pytest.fail("Genie MCP test server exited before startup")
+        time.sleep(0.05)
+    if not server.started:
+        server.should_exit = True
+        thread.join(timeout=5)
+        pytest.fail("Genie MCP test server did not start")
+
+    try:
+        yield f"http://127.0.0.1:{port}"
+    finally:
+        server.should_exit = True
+        thread.join(timeout=10)
+        mcp_auth.SessionLocal = original_auth_sessions
+        mcp_server.SessionLocal = original_tool_sessions
+        if thread.is_alive():
+            pytest.fail("Genie MCP test server did not stop")
 
 
 @pytest.fixture(scope="session")

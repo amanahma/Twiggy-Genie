@@ -9,7 +9,7 @@ from sqlalchemy.exc import OperationalError
 
 from app.config import settings
 from app.errors import ApiError
-from app.routers import auth, cart, catalog, eval, health, orders, profile
+from app.routers import auth, cart, catalog, eval, genie, health, orders, profile
 from app.db import engine
 from app.models import Base
 from app.mcp_server import mcp
@@ -84,4 +84,5 @@ app.include_router(eval.router)
 app.include_router(catalog.router)
 app.include_router(cart.router)
 app.include_router(orders.router)
+app.include_router(genie.router)
 app.include_router(health.router)

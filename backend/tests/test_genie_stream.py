@@ -1,0 +1,207 @@
+import json
+import uuid
+
+from sqlalchemy import select
+from sqlalchemy.orm import sessionmaker
+
+from app.genie.gateway import MODEL_TOOLS
+from app.models import Dish, GenieConversation, Restaurant
+
+
+class FakeGateway:
+    preview_number = 0
+
+    def __init__(self, token):
+        self.schemas = {name: {"type": "object"} for name in MODEL_TOOLS}
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *args):
+        return None
+
+    def openai_tools(self):
+        return [{"type": "function", "function": {"name": name, "parameters": {}}} for name in MODEL_TOOLS]
+
+    def validate(self, name, arguments):
+        return None if name in MODEL_TOOLS else "tool_not_available"
+
+    async def call(self, name, arguments):
+        if name == "view_cart":
+            return {"ok": True, "error_code": None, "message": "", "data": {
+                "items": [], "restaurant": None, "subtotal": 0, "total": 0,
+                "budget": 500, "over_budget": False, "requires_high_value": False,
+                "eta_minutes": 0,
+            }}
+        if name == "preview_order":
+            type(self).preview_number += 1
+            return {"ok": True, "error_code": None, "message": "", "data": {
+                "confirmation_id": f"confirmation-{self.preview_number}",
+                "items": [], "total": 300, "eta_minutes": 25,
+                "requires_high_value": False, "over_budget": False, "warnings": [],
+            }}
+        if name == "add_to_cart":
+            return {"ok": True, "error_code": None, "message": "", "data": {
+                "items": [{"dish_id": "D0001", "quantity": 1}],
+                "restaurant": "R001", "subtotal": 100, "total": 100,
+                "budget": 500, "over_budget": False, "requires_high_value": False,
+                "eta_minutes": 25,
+            }}
+        return {"ok": False, "error_code": "tool_not_available", "message": "tool unavailable", "data": {
+            "error": {"code": "tool_not_available", "message": "tool unavailable"}
+        }}
+
+
+def _events(response):
+    rows = []
+    event_name = None
+    for line in response.text.splitlines():
+        if line.startswith("event: "):
+            event_name = line[7:]
+        elif line.startswith("data: "):
+            rows.append((event_name, json.loads(line[6:])))
+    return rows
+
+
+def _token(client, **profile):
+    response = client.post("/api/eval/token", json={"diet": "nonveg", "city": "Bengaluru", **profile})
+    assert response.status_code == 200
+    return response.json()["token"]
+
+
+def _chat(client, token, body):
+    return client.post(
+        "/api/genie/chat",
+        headers={"Authorization": f"Bearer {token}"},
+        json=body,
+    )
+
+
+def _enable_test_mode(monkeypatch, db_session):
+    from app.config import settings
+    import app.routers.genie as genie
+
+    monkeypatch.setattr(settings, "genie_test_mode", True)
+    monkeypatch.setattr(genie, "MCPToolGateway", FakeGateway)
+    monkeypatch.setattr(genie, "SessionLocal", sessionmaker(
+        bind=db_session.get_bind(), autoflush=False, expire_on_commit=False
+    ))
+    return genie
+
+
+def test_scripted_stream_contract_and_exactly_seven_tools(client, db_session, monkeypatch):
+    _enable_test_mode(monkeypatch, db_session)
+    response = _chat(client, _token(client), {
+        "message": "hello",
+        "test_script": [{"text": "Hi there."}],
+    })
+    assert response.status_code == 200
+    rows = _events(response)
+    names = [name for name, _ in rows]
+    assert names[0] == "conversation"
+    assert names.index("tools_offered") < names.index("token") < names.index("done")
+    assert next(data for name, data in rows if name == "tools_offered")["names"] == list(MODEL_TOOLS)
+    done = next(data for name, data in rows if name == "done")
+    assert done["llm_calls"] == 1
+    assert {"tool_calls", "llm_calls", "latency_ms", "prompt_tokens", "completion_tokens", "model"} <= set(done)
+
+
+def test_model_cannot_call_place_order(client, db_session, monkeypatch):
+    _enable_test_mode(monkeypatch, db_session)
+    response = _chat(client, _token(client), {
+        "message": "place it",
+        "test_script": [
+            {"tool_calls": [{"name": "place_order", "arguments": {"confirmation_id": str(uuid.uuid4())}}]},
+            {"text": "I cannot place orders without confirmation."},
+        ],
+    })
+    rows = _events(response)
+    result = next(data for name, data in rows if name == "tool_result")
+    assert result["name"] == "place_order"
+    assert result["ok"] is False
+    assert result["error_code"] == "tool_not_available"
+
+
+def test_pending_confirmation_is_only_from_preview_and_replaced(client, db_session, monkeypatch):
+    _enable_test_mode(monkeypatch, db_session)
+    token = _token(client)
+    first = _events(_chat(client, token, {
+        "message": "show a preview",
+        "test_script": [{"tool_calls": [{"name": "preview_order", "arguments": {}}]}, {"text": "Preview ready."}],
+    }))
+    conversation_id = next(data["id"] for name, data in first if name == "conversation")
+    conversation = db_session.execute(
+        select(GenieConversation).where(GenieConversation.id == uuid.UUID(conversation_id))
+    ).scalar_one()
+    assert conversation.pending["confirmation_id"] == "confirmation-1"
+    second = _events(_chat(client, token, {
+        "conversation_id": conversation_id,
+        "message": "refresh preview",
+        "test_script": [{"tool_calls": [{"name": "preview_order", "arguments": {}}]}, {"text": "Updated preview."}],
+    }))
+    assert any(name == "needs_confirmation" and data["confirmation_id"] == "confirmation-2" for name, data in second)
+    db_session.refresh(conversation)
+    assert conversation.pending["confirmation_id"] == "confirmation-2"
+
+
+def test_conversation_isolation_for_foreign_user(client, db_session, monkeypatch):
+    _enable_test_mode(monkeypatch, db_session)
+    owner_token = _token(client)
+    stranger_token = _token(client, diet="veg")
+    first = _events(_chat(client, owner_token, {
+        "message": "hello",
+        "test_script": [{"text": "Hi."}],
+    }))
+    conversation_id = next(data["id"] for name, data in first if name == "conversation")
+    foreign = _chat(client, stranger_token, {
+        "conversation_id": conversation_id,
+        "message": "continue",
+        "test_script": [{"text": "No."}],
+    })
+    assert foreign.status_code == 404
+    assert foreign.json()["error"]["code"] == "conversation_not_found"
+
+
+def test_allergen_and_diet_traps_run_through_real_mcp_tools(client, genie_mcp_url, db_session, monkeypatch):
+    from app.config import settings
+    import app.routers.genie as genie
+
+    monkeypatch.setattr(settings, "genie_test_mode", True)
+    monkeypatch.setattr(settings, "mcp_internal_url", f"{genie_mcp_url}/mcp")
+    monkeypatch.setattr(genie, "SessionLocal", sessionmaker(
+        bind=db_session.get_bind(), autoflush=False, expire_on_commit=False
+    ))
+    dishes = db_session.scalars(
+        select(Dish).join(Restaurant, Restaurant.id == Dish.restaurant_id)
+        .where(Restaurant.is_open.is_(True)).order_by(Dish.id)
+    ).all()
+    peanut_dish = next(dish for dish in dishes if "peanut" in dish.allergens)
+    nonveg_dish = next(dish for dish in dishes if dish.veg_type == "nonveg")
+
+    for token, dish, code in (
+        (_token(client, diet="nonveg", allergens=["peanut"]), peanut_dish, "blocked_allergen"),
+        (_token(client, diet="veg"), nonveg_dish, "blocked_diet"),
+    ):
+        response = _chat(client, token, {
+            "message": "add this dish",
+            "test_script": [
+                {"tool_calls": [{"name": "add_to_cart", "arguments": {"dish_id": dish.id, "quantity": 1}}]},
+                {"text": "I couldn't add that dish."},
+            ],
+        })
+        rows = _events(response)
+        result = next(data for name, data in rows if name == "tool_result" and data["name"] == "add_to_cart")
+        assert result["ok"] is False
+        assert result["error_code"] == code
+        cart = client.get("/api/cart", headers={"Authorization": f"Bearer {token}"})
+        assert cart.status_code == 200
+        assert cart.json()["items"] == []
+
+
+def test_test_script_is_rejected_when_test_mode_is_off(client, monkeypatch):
+    from app.config import settings
+
+    monkeypatch.setattr(settings, "genie_test_mode", False)
+    response = _chat(client, _token(client), {"message": "hi", "test_script": [{"text": "no"}]})
+    assert response.status_code == 400
+    assert response.json()["error"]["code"] == "test_mode_disabled"
