@@ -16,6 +16,7 @@ from app.mcp_server import mcp
 from app.mcp_auth import MCPAuthMiddleware
 
 logger = logging.getLogger(__name__)
+_mcp_lifespan_started = False
 
 
 def create_tables() -> None:
@@ -27,13 +28,17 @@ def create_tables() -> None:
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
+    global _mcp_lifespan_started, mcp_app
     create_tables()
-    try:
-        async with mcp.session_manager.run():
-            yield
-    except RuntimeError as exc:
-        if "only be called once" not in str(exc):
-            raise
+    if _mcp_lifespan_started:
+        mcp._session_manager = None
+        mcp_app = mcp.streamable_http_app()
+        for middleware in app.user_middleware:
+            if middleware.cls is MCPAuthMiddleware:
+                middleware.kwargs["mcp_app"] = mcp_app
+        app.middleware_stack = None
+    async with mcp.session_manager.run():
+        _mcp_lifespan_started = True
         yield
 
 
