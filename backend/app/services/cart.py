@@ -131,6 +131,13 @@ def add_or_set_cart_item(
         if quantity < 0 or quantity > 20:
             raise ApiError(422, "bad_quantity", "quantity must be a whole number from 0 to 20")
 
+    if cart.restaurant_id:
+        has_remaining_item = session.execute(
+            select(CartItem).where(CartItem.cart_id == cart.id)
+        ).first()
+        if has_remaining_item is None:
+            cart.restaurant_id = None
+
     if cart.restaurant_id and cart.restaurant_id != restaurant.id:
         if not replace_cart:
             raise ApiError(409, "cart_has_other_restaurant", "cart has dishes from another restaurant")
