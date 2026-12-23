@@ -6,6 +6,48 @@ from sqlalchemy.orm import Session
 from app.geo import distance_to_user, travel_minutes
 from app.models import Dish, Restaurant
 from app.rules import dish_block_reason
+from app.errors import ApiError
+
+
+def get_restaurant_menu(session: Session, profile, restaurant_id: str) -> dict:
+    restaurant = session.get(Restaurant, restaurant_id)
+    if restaurant is None:
+        raise ApiError(404, "restaurant_not_found", "restaurant not found")
+    dishes = session.scalars(
+        select(Dish).where(Dish.restaurant_id == restaurant_id).order_by(Dish.id)
+    ).all()
+    travel = travel_minutes(distance_to_user(restaurant, profile))
+    dish_items = []
+    for dish in dishes:
+        reason = dish_block_reason(profile, dish)
+        dish_items.append({
+            "id": dish.id,
+            "name": dish.name,
+            "veg_type": dish.veg_type,
+            "jain_friendly": dish.jain_friendly,
+            "spice_level": dish.spice_level,
+            "allergens": dish.allergens,
+            "price": dish.price,
+            "prep_minutes": dish.prep_minutes,
+            "rating": float(dish.rating),
+            "eta_minutes": dish.prep_minutes + travel,
+            "blocked": reason is not None,
+            "blocked_reason": reason,
+        })
+    return {
+        "restaurant": {
+            "id": restaurant.id,
+            "name": restaurant.name,
+            "city": restaurant.city,
+            "cuisine": restaurant.cuisine,
+            "rating": float(restaurant.rating),
+            "price_band": restaurant.price_band,
+            "is_open": restaurant.is_open,
+            "open_hours": restaurant.open_hours,
+            "description": restaurant.description_safe,
+        },
+        "dishes": dish_items,
+    }
 
 
 def restaurant_search(

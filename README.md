@@ -2,6 +2,54 @@
 
 Twiggy Genie is a Phase 1 food commerce backend and web UI. It exposes the catalog, profile, cart, preview, order and status APIs. It does not include the later MCP server or Genie agent.
 
+## MCP server
+
+The Twiggy MCP server is mounted in the same FastAPI process at `https://<host>/mcp` using Streamable HTTP.
+Authenticate every MCP request with the same bearer token used by the REST API:
+
+```bash
+curl -X POST https://<host>/api/eval/token \
+  -H "Content-Type: application/json" \
+  -d '{"diet":"veg","allergens":["peanut"],"city":"Bengaluru","budget":500}'
+```
+
+Use the returned `token` as `Authorization: Bearer <token>`.
+
+The MCP server exposes exactly these tools:
+
+- `search_restaurants` - search the catalog. Example: `{"city":"Bengaluru","veg":true,"open_only":true,"limit":20}`
+- `get_menu` - read a restaurant menu. Example: `{"restaurant_id":"R001"}`
+- `add_to_cart` - add, set or remove cart quantity. Example: `{"dish_id":"D0001","quantity":1,"mode":"add"}`
+- `view_cart` - view cart totals and safety state. Example: `{}`
+- `preview_order` - validate the cart and create a confirmation. Example: `{}`
+- `place_order` - place only after explicit confirmation. Example: `{"confirmation_id":"<id>","confirm_high_value":false}`
+- `track_order` - track an owned order. Example: `{"order_id":"<order-id>"}`
+- `cancel_order` - cancel an owned order while it is cancellable. Example: `{"order_id":"<order-id>"}`
+
+Call `preview_order`, show it to the user, and call `place_order` only after explicit yes. Business failures are MCP tool errors:
+
+```json
+{"error":{"code":"blocked_allergen","message":"blocked: contains peanut"}}
+```
+
+### MCP Inspector
+
+Run `npx @modelcontextprotocol/inspector`, select transport `Streamable HTTP`, set the URL to `https://<host>/mcp`, and add `Authorization: Bearer <token>` as a header. A successful connection initializes the server and `tools/list` shows the eight Twiggy tools.
+
+### Claude Desktop and Cursor
+
+Claude Desktop has no fixed bearer-header field, so use `mcp-remote` in `claude_desktop_config.json`:
+
+```json
+{"mcpServers":{"twiggy":{"command":"npx","args":["mcp-remote","https://<host>/mcp","--header","Authorization:${AUTH_HEADER}"],"env":{"AUTH_HEADER":"Bearer <token>"}}}}
+```
+
+For Cursor, configure `mcp.json` with:
+
+```json
+{"mcpServers":{"twiggy":{"url":"https://<host>/mcp","headers":{"Authorization":"Bearer <token>"}}}}
+```
+
 ## Prerequisites
 
 - Python 3.11+

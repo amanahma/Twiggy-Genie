@@ -1,4 +1,5 @@
 import logging
+from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
@@ -11,17 +12,33 @@ from app.errors import ApiError
 from app.routers import auth, cart, catalog, eval, health, orders, profile
 from app.db import engine
 from app.models import Base
+from app.mcp_server import mcp
+from app.mcp_auth import MCPAuthMiddleware
 
-app = FastAPI(title="Twiggy Genie API")
 logger = logging.getLogger(__name__)
 
 
-@app.on_event("startup")
 def create_tables() -> None:
     try:
         Base.metadata.create_all(engine)
     except OperationalError:
         logger.exception("Database unavailable during startup; database-independent routes remain available")
+
+
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    create_tables()
+    try:
+        async with mcp.session_manager.run():
+            yield
+    except RuntimeError as exc:
+        if "only be called once" not in str(exc):
+            raise
+        yield
+
+
+mcp_app = mcp.streamable_http_app()
+app = FastAPI(title="Twiggy Genie API", lifespan=lifespan)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.cors_origin_list,
@@ -29,6 +46,7 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+app.add_middleware(MCPAuthMiddleware, mcp_app=mcp_app)
 
 
 @app.exception_handler(ApiError)
