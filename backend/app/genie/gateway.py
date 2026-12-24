@@ -21,8 +21,9 @@ MODEL_TOOLS = (
 
 
 class MCPToolGateway:
-    def __init__(self, bearer_token: str):
+    def __init__(self, bearer_token: str, internal_url: str | None = None):
         self.bearer_token = bearer_token
+        self.internal_url = internal_url or settings.mcp_internal_url
         self._stack = None
         self.session = None
         self.schemas: dict[str, dict] = {}
@@ -33,7 +34,7 @@ class MCPToolGateway:
         await self._stack.__aenter__()
         try:
             read, write, _ = await self._stack.enter_async_context(streamablehttp_client(
-                settings.mcp_internal_url,
+                self.internal_url,
                 headers={"Authorization": f"Bearer {self.bearer_token}"},
                 timeout=60,
             ))

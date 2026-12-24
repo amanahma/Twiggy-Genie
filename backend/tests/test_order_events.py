@@ -54,5 +54,21 @@ def test_order_event_stream_is_private_and_emits_status_changes(client, db_sessi
     assert statuses_seen == ["PLACED", "ACCEPTED", "PREPARING", "OUT_FOR_DELIVERY", "DELIVERED"]
 
 
+def test_order_event_stream_replays_stages_skipped_by_fast_clock(client, db_session, monkeypatch):
+    import app.routers.orders as routes
+
+    test_sessions = sessionmaker(bind=db_session.get_bind(), autoflush=False, expire_on_commit=False)
+    monkeypatch.setattr(routes, "SessionLocal", test_sessions)
+    monkeypatch.setattr(routes, "compute_status", lambda *_args, **_kwargs: "DELIVERED")
+    monkeypatch.setattr("app.routers.orders.asyncio.sleep", _no_wait)
+    owner = _token(client)
+    order = _placed_order(client, owner)
+
+    response = client.get(f"/api/orders/{order['id']}/events", headers=owner)
+    assert response.status_code == 200
+    statuses_seen = re.findall(r'"status":"([A-Z_]+)"', response.text)
+    assert statuses_seen == ["PLACED", "ACCEPTED", "PREPARING", "OUT_FOR_DELIVERY", "DELIVERED"]
+
+
 async def _no_wait(_seconds):
     return None

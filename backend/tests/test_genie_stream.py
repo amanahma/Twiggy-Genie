@@ -11,7 +11,7 @@ from app.models import Dish, GenieConversation, Restaurant
 class FakeGateway:
     preview_number = 0
 
-    def __init__(self, token):
+    def __init__(self, token, internal_url=None):
         self.schemas = {name: {"type": "object"} for name in MODEL_TOOLS}
 
     async def __aenter__(self):

@@ -1,5 +1,4 @@
 from functools import lru_cache
-import os
 
 from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -20,9 +19,7 @@ class Settings(BaseSettings):
     genie_test_mode: bool = Field(default=False, validation_alias="GENIE_TEST_MODE")
     genie_max_steps: int = Field(default=8, ge=1, le=20)
     genie_rate_limit_per_min: int = Field(default=30, ge=1)
-    mcp_internal_url: str = Field(
-        default_factory=lambda: f"http://127.0.0.1:{os.getenv('PORT', '8000')}/mcp"
-    )
+    mcp_internal_url: str | None = None
 
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
 

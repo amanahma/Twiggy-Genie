@@ -25,6 +25,20 @@ from app.services.orders import (
 )
 
 router = APIRouter(prefix="/api/orders", tags=["orders"])
+ORDER_STATUS_STAGES = ("PLACED", "ACCEPTED", "PREPARING", "OUT_FOR_DELIVERY", "DELIVERED")
+
+
+def _status_transitions(previous: str | None, current: str) -> list[str]:
+    if current == "CANCELLED":
+        return [current] if previous != current else []
+    if current not in ORDER_STATUS_STAGES:
+        return [current] if previous != current else []
+
+    current_index = ORDER_STATUS_STAGES.index(current)
+    previous_index = ORDER_STATUS_STAGES.index(previous) if previous in ORDER_STATUS_STAGES else -1
+    if current_index <= previous_index:
+        return []
+    return list(ORDER_STATUS_STAGES[previous_index + 1:current_index + 1])
 
 
 @router.post("/preview")
@@ -109,11 +123,19 @@ def order_events(order_id: uuid.UUID, auth=Depends(current_user), session: Sessi
                 if status != last_status:
                     from app.services.orders import order_response
                     payload = order_response(db, order)
-                    yield _sse("status", {
-                        "status": status,
-                        "minutes_remaining": payload["minutes_remaining"],
-                        "timeline": payload["timeline"],
-                    })
+                    for transition in _status_transitions(last_status, status):
+                        timeline = payload["timeline"]
+                        if transition in ORDER_STATUS_STAGES:
+                            transition_index = ORDER_STATUS_STAGES.index(transition)
+                            timeline = [
+                                {**step, "reached": index <= transition_index}
+                                for index, step in enumerate(timeline)
+                            ]
+                        yield _sse("status", {
+                            "status": transition,
+                            "minutes_remaining": payload["minutes_remaining"],
+                            "timeline": timeline,
+                        })
                     last_status = status
                     if status in {"DELIVERED", "CANCELLED"}:
                         return

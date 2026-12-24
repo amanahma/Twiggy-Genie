@@ -101,6 +101,14 @@ def _assistant_order_text(order: dict) -> str:
     )
 
 
+def _internal_mcp_url(request: Request) -> str:
+    if settings.mcp_internal_url:
+        return settings.mcp_internal_url
+    server = request.scope.get("server")
+    port = server[1] if server and len(server) > 1 else settings.port
+    return f"http://127.0.0.1:{port}/mcp"
+
+
 @router.post("/chat")
 async def chat(
     body: ChatInput,
@@ -173,7 +181,7 @@ async def chat(
                 return
 
             if gate.disposition == "place":
-                async with MCPToolGateway(bearer_token) as gateway:
+                async with MCPToolGateway(bearer_token, _internal_mcp_url(request)) as gateway:
                     async for frame in _place_from_gate(
                         gateway, conversation_id, user.id, messages, pending,
                         confirm_high_value=gate.confirm_high_value,
@@ -201,7 +209,7 @@ async def chat(
             if not _has_api_for_test(body):
                 raise LLMError("llm_not_configured", "Genie is not configured yet.")
 
-            async with MCPToolGateway(bearer_token) as gateway:
+            async with MCPToolGateway(bearer_token, _internal_mcp_url(request)) as gateway:
                 available_tools = gateway.openai_tools()
                 if settings.genie_test_mode:
                     yield _frame("tools_offered", {"names": list(MODEL_TOOLS)})
