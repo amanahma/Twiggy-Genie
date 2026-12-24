@@ -200,6 +200,43 @@ def test_allergen_and_diet_traps_run_through_real_mcp_tools(client, genie_mcp_ur
         assert cart.json()["items"] == []
 
 
+def test_llm_failure_inside_real_mcp_session_keeps_llm_error_code(
+    client, genie_mcp_url, db_session, monkeypatch, caplog
+):
+    from app.config import settings
+    from app.genie.llm import LLMError
+    import app.routers.genie as genie
+
+    monkeypatch.setattr(settings, "genie_test_mode", False)
+    monkeypatch.setattr(settings, "mcp_internal_url", f"{genie_mcp_url}/mcp")
+    monkeypatch.setattr(settings, "groq_api_key", "test-api-key")
+    monkeypatch.setattr(genie, "SessionLocal", sessionmaker(
+        bind=db_session.get_bind(), autoflush=False, expire_on_commit=False
+    ))
+
+    class FailingLLM:
+        usage = {"prompt_tokens": 0, "completion_tokens": 0}
+
+        async def stream(self, *_args, **_kwargs):
+            raise LLMError(
+                "llm_model_unavailable",
+                f"model decommissioned {token} test-api-key {settings.database_url}",
+            )
+            yield {}
+
+    monkeypatch.setattr(genie, "GroqLLM", FailingLLM)
+    token = _token(client)
+    response = _chat(client, token, {"message": "hello"})
+
+    assert _error_event(response)["code"] == "llm_model_unavailable"
+    assert "Traceback (most recent call last)" in caplog.text
+    assert "LLMError: model decommissioned" in caplog.text
+    assert f"internal_url={genie_mcp_url}/mcp" in caplog.text
+    assert token not in caplog.text
+    assert "test-api-key" not in caplog.text
+    assert settings.database_url not in caplog.text
+
+
 def test_test_script_is_rejected_when_test_mode_is_off(client, monkeypatch):
     from app.config import settings
 

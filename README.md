@@ -73,14 +73,14 @@ The chat and order tracker use Server-Sent Events:
 
 ### Configure and try Genie
 
-Set `GROQ_API_KEY` in the deployment host's environment dashboard (for Render, the Web Service's Environment page). Do not commit the key or put it in frontend configuration. The backend reads `GROQ_MODEL`, defaulting to `llama-3.3-70b-versatile`; set a compatible tool-calling model in the dashboard if needed.
+Set `GROQ_API_KEY` in the deployment host's environment dashboard (for Render, the Web Service's Environment page). Do not commit the key or put it in frontend configuration. The backend reads `GROQ_MODEL`, defaulting to `openai/gpt-oss-120b`; set a compatible tool-calling model in the dashboard if needed.
 
 For local use, add the key to the git-ignored backend `.env`, then start the backend and frontend using the setup commands below and sign in at `http://localhost:3000/genie`. `GENIE_TEST_MODE` is for local scripted testing only: leave it unset or `0` in production. In test mode, API requests can include `test_script` to exercise the exact tool loop and confirmation gate without calling Groq.
 
 | Variable | Purpose | Default |
 |---|---|---|
 | `GROQ_API_KEY` | Groq API key; required for real model turns | unset |
-| `GROQ_MODEL` | Groq tool-calling model | `llama-3.3-70b-versatile` |
+| `GROQ_MODEL` | Groq tool-calling model | `openai/gpt-oss-120b` |
 | `GENIE_TEST_MODE` | Enables local `test_script` requests | `false` |
 | `GENIE_MAX_STEPS` | Maximum model/tool-loop steps per turn | `8` |
 | `GENIE_RATE_LIMIT_PER_MIN` | Per-user chat requests per minute | `30` |

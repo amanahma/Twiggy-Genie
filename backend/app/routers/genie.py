@@ -137,6 +137,9 @@ def _redact_exception(exception: BaseException, secrets: tuple[str, ...], seen: 
     ):
         if isinstance(nested, BaseException):
             _redact_exception(nested, secrets, seen)
+    if isinstance(exception, BaseExceptionGroup):
+        for nested in exception.exceptions:
+            _redact_exception(nested, secrets, seen)
 
 
 def _redact_value(value, secrets: tuple[str, ...]):
@@ -157,7 +160,11 @@ def _redact_value(value, secrets: tuple[str, ...]):
     return value
 
 
-def _log_exception(message: str, bearer_token: str | None = None) -> None:
+def _log_exception(
+    message: str,
+    bearer_token: str | None = None,
+    internal_url: str | None = None,
+) -> None:
     exc_type, exception, traceback = sys.exc_info()
     secrets = tuple(filter(None, (
         bearer_token,
@@ -167,7 +174,13 @@ def _log_exception(message: str, bearer_token: str | None = None) -> None:
     )))
     if exception is not None:
         _redact_exception(exception, secrets)
-    logger.exception(message, exc_info=(exc_type, exception, traceback))
+    safe_internal_url = _redact_value(internal_url or "<unresolved>", secrets)
+    logger.exception(
+        "%s (internal_url=%s)",
+        message,
+        safe_internal_url,
+        exc_info=(exc_type, exception, traceback),
+    )
 
 
 def _assistant_order_text(order: dict) -> str:
@@ -244,6 +257,7 @@ async def chat(
     async def stream():
         nonlocal pending
         started = time.monotonic()
+        internal_url = None
         tool_calls_count = 0
         llm_calls = 0
         prompt_tokens = 0
@@ -274,7 +288,8 @@ async def chat(
                 return
 
             if gate.disposition == "place":
-                async with MCPToolGateway(bearer_token, _internal_mcp_url(request)) as gateway:
+                internal_url = _internal_mcp_url(request)
+                async with MCPToolGateway(bearer_token, internal_url) as gateway:
                     async for frame in _place_from_gate(
                         gateway, conversation_id, user.id, messages, pending,
                         confirm_high_value=gate.confirm_high_value,
@@ -302,7 +317,8 @@ async def chat(
             if not _has_api_for_test(body):
                 raise LLMError("llm_not_configured", "Genie is not configured yet.")
 
-            async with MCPToolGateway(bearer_token, _internal_mcp_url(request)) as gateway:
+            internal_url = _internal_mcp_url(request)
+            async with MCPToolGateway(bearer_token, internal_url) as gateway:
                 available_tools = gateway.openai_tools()
                 if settings.genie_test_mode:
                     yield _frame("tools_offered", {"names": list(MODEL_TOOLS)})
@@ -422,7 +438,7 @@ async def chat(
                     messages.append({"role": "assistant", "content": fallback_text})
             _save_conversation(conversation_id, user.id, messages, pending)
         except LLMError as exc:
-            _log_exception("Genie language model request failed", bearer_token)
+            _log_exception("Genie language model request failed", bearer_token, internal_url)
             code = exc.code if exc.code in LLM_ERROR_MESSAGES else "llm_unavailable"
             yield _frame("error", _error_event(code, LLM_ERROR_MESSAGES[code]))
         except SQLAlchemyError:
@@ -432,13 +448,13 @@ async def chat(
                 "Genie could not access your conversation. Please try again.",
             ))
         except MCPGatewayError:
-            _log_exception("Genie internal MCP gateway failed", bearer_token)
+            _log_exception("Genie internal MCP gateway failed", bearer_token, internal_url)
             yield _frame("error", _error_event(
                 "genie_tool_gateway_error",
                 "Genie could not access its internal tools. Please try again.",
             ))
         except Exception:
-            _log_exception("Unexpected Genie chat failure", bearer_token)
+            _log_exception("Unexpected Genie chat failure", bearer_token, internal_url)
             yield _frame("error", _error_event(
                 "genie_internal_error",
                 "Genie encountered an unexpected internal error. Please try again.",

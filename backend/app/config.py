@@ -15,7 +15,7 @@ class Settings(BaseSettings):
     travel_handoff_minutes: int = 5
     port: int = Field(default=8000, ge=1, le=65535)
     groq_api_key: str | None = Field(default=None, validation_alias="GROQ_API_KEY")
-    groq_model: str = "llama-3.3-70b-versatile"
+    groq_model: str = "openai/gpt-oss-120b"
     genie_test_mode: bool = Field(default=False, validation_alias="GENIE_TEST_MODE")
     genie_max_steps: int = Field(default=8, ge=1, le=20)
     genie_rate_limit_per_min: int = Field(default=30, ge=1)

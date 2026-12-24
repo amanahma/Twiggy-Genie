@@ -8,6 +8,7 @@ from mcp import ClientSession
 from mcp.client.streamable_http import streamablehttp_client
 
 from app.config import settings
+from app.genie.llm import LLMError
 
 MODEL_TOOLS = (
     "search_restaurants",
@@ -68,6 +69,9 @@ class MCPToolGateway:
             try:
                 await self._stack.__aexit__(exc_type, exc, traceback)
             except Exception as exc:
+                llm_error = _find_llm_error(exc)
+                if llm_error is not None:
+                    raise llm_error.with_traceback(llm_error.__traceback__) from None
                 raise MCPGatewayError("internal MCP call failed") from exc
 
     def openai_tools(self) -> list[dict]:
@@ -124,6 +128,17 @@ def _extract_json_content(result) -> dict:
         if isinstance(parsed, dict):
             return parsed
     return {}
+
+
+def _find_llm_error(exception: BaseException) -> LLMError | None:
+    if isinstance(exception, LLMError):
+        return exception
+    if isinstance(exception, BaseExceptionGroup):
+        for nested in exception.exceptions:
+            found = _find_llm_error(nested)
+            if found is not None:
+                return found
+    return None
 
 
 def _extract_error(result) -> dict:

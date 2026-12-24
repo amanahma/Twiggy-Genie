@@ -17,19 +17,45 @@ def _collect(llm, messages=None, tools=None):
     return asyncio.run(run())
 
 
+def test_default_groq_model_is_gpt_oss(monkeypatch):
+    from app.config import Settings
+
+    monkeypatch.delenv("GROQ_MODEL", raising=False)
+    assert Settings(_env_file=None).groq_model == "openai/gpt-oss-120b"
+
+
 def test_groq_streams_text_tool_deltas_and_usage(monkeypatch):
     from app.config import settings
+
     monkeypatch.setattr(settings, "groq_api_key", "test-key")
+    monkeypatch.setattr(settings, "groq_model", "openai/gpt-oss-120b")
     response_body = _sse(
         {"choices": [{"delta": {"content": "Hello "}}]},
         {"choices": [{"delta": {"tool_calls": [{"index": 0, "id": "call_1", "function": {"name": "search_", "arguments": "{\"limit\":"}}]}}]},
         {"choices": [{"delta": {"tool_calls": [{"index": 0, "function": {"name": "restaurants", "arguments": "3}"}}]}}]},
         {"choices": [], "usage": {"prompt_tokens": 12, "completion_tokens": 5}},
     )
-    client = httpx.AsyncClient(transport=httpx.MockTransport(lambda request: httpx.Response(200, text=response_body)))
+    requests = []
+
+    def handler(request):
+        requests.append(json.loads(request.content))
+        return httpx.Response(200, text=response_body)
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
     llm = GroqLLM(client)
-    events = _collect(llm, [{"role": "user", "content": "hello"}], [])
+    tools = [{
+        "type": "function",
+        "function": {
+            "name": "search_restaurants",
+            "parameters": {"type": "object", "properties": {}},
+        },
+    }]
+    events = _collect(llm, [{"role": "user", "content": "hello"}], tools)
     asyncio.run(client.aclose())
+    assert requests[0]["model"] == "openai/gpt-oss-120b"
+    assert requests[0]["stream"] is True
+    assert requests[0]["tool_choice"] == "auto"
+    assert requests[0]["tools"] == tools
     assert events[0] == {"type": "token", "text": "Hello "}
     call = next(event for event in events if event["type"] == "tool_call")
     assert call["name"] == "search_restaurants"
