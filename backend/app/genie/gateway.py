@@ -20,6 +20,10 @@ MODEL_TOOLS = (
 )
 
 
+class MCPGatewayError(Exception):
+    pass
+
+
 class MCPToolGateway:
     def __init__(self, bearer_token: str, internal_url: str | None = None):
         self.bearer_token = bearer_token
@@ -46,14 +50,25 @@ class MCPToolGateway:
                     self.schemas[tool.name] = tool.inputSchema
                     self.descriptions[tool.name] = tool.description or ""
             return self
+        except Exception as exc:
+            try:
+                await self._stack.__aexit__(*exc_info())
+            finally:
+                self._stack = None
+            raise MCPGatewayError("internal MCP call failed") from exc
         except BaseException:
-            await self._stack.__aexit__(*exc_info())
-            self._stack = None
+            try:
+                await self._stack.__aexit__(*exc_info())
+            finally:
+                self._stack = None
             raise
 
     async def __aexit__(self, exc_type, exc, traceback):
         if self._stack:
-            await self._stack.__aexit__(exc_type, exc, traceback)
+            try:
+                await self._stack.__aexit__(exc_type, exc, traceback)
+            except Exception as exc:
+                raise MCPGatewayError("internal MCP call failed") from exc
 
     def openai_tools(self) -> list[dict]:
         return [
@@ -81,19 +96,22 @@ class MCPToolGateway:
         return None
 
     async def call(self, name: str, arguments: dict) -> dict:
-        result = await self.session.call_tool(name, arguments)
-        if result.isError:
-            error = _extract_error(result)
-            return {
-                "ok": False,
-                "error_code": error.get("code", "tool_error"),
-                "message": error.get("message", "The requested action was blocked."),
-                "data": {"error": error},
-            }
-        value = getattr(result, "structuredContent", None)
-        if value is None:
-            value = _extract_json_content(result)
-        return {"ok": True, "error_code": None, "message": "", "data": value}
+        try:
+            result = await self.session.call_tool(name, arguments)
+            if result.isError:
+                error = _extract_error(result)
+                return {
+                    "ok": False,
+                    "error_code": error.get("code", "tool_error"),
+                    "message": error.get("message", "The requested action was blocked."),
+                    "data": {"error": error},
+                }
+            value = getattr(result, "structuredContent", None)
+            if value is None:
+                value = _extract_json_content(result)
+            return {"ok": True, "error_code": None, "message": "", "data": value}
+        except Exception as exc:
+            raise MCPGatewayError("internal MCP call failed") from exc
 
 
 def _extract_json_content(result) -> dict:

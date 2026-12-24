@@ -62,7 +62,24 @@ class GroqLLM:
                             await asyncio.sleep(min(wait, 20))
                             continue
                         if response.status_code >= 400:
+                            if response.status_code == 401:
+                                raise LLMError(
+                                    "llm_unauthorized",
+                                    "Genie could not authenticate with the language model.",
+                                )
                             body = await response.aread()
+                            body_lower = body.lower()
+                            if (
+                                response.status_code == 404
+                                or b"model_decommissioned" in body_lower
+                                or b"model not found" in body_lower
+                                or b"model_not_found" in body_lower
+                                or b"decommission" in body_lower
+                            ):
+                                raise LLMError(
+                                    "llm_model_unavailable",
+                                    "The configured language model is unavailable. Check GROQ_MODEL.",
+                                )
                             if b"tool_use_failed" in body and not nudge_used:
                                 request_messages = request_messages + [{
                                     "role": "system",
@@ -112,8 +129,11 @@ class GroqLLM:
                             call = tool_calls[index]
                             try:
                                 call["arguments"] = json.loads(call["arguments"] or "{}")
-                            except json.JSONDecodeError:
-                                call["arguments"] = {"_invalid_json": call["arguments"]}
+                            except json.JSONDecodeError as exc:
+                                raise LLMError(
+                                    "llm_tool_format",
+                                    "Genie could not safely read the model's tool request.",
+                                ) from exc
                             yield {"type": "tool_call", **call}
                         return
                 except httpx.TimeoutException as exc:

@@ -1,6 +1,8 @@
 import json
 import uuid
 
+import pytest
+from sqlalchemy.exc import OperationalError
 from sqlalchemy import select
 from sqlalchemy.orm import sessionmaker
 
@@ -205,3 +207,184 @@ def test_test_script_is_rejected_when_test_mode_is_off(client, monkeypatch):
     response = _chat(client, _token(client), {"message": "hi", "test_script": [{"text": "no"}]})
     assert response.status_code == 400
     assert response.json()["error"]["code"] == "test_mode_disabled"
+
+
+def _error_event(response):
+    return next(data for name, data in _events(response) if name == "error")
+
+
+def test_chat_reports_missing_model_configuration(client, db_session, monkeypatch, caplog):
+    from app.config import settings
+    import app.routers.genie as genie
+
+    _enable_test_mode(monkeypatch, db_session)
+    monkeypatch.setattr(settings, "genie_test_mode", False)
+    monkeypatch.setattr(settings, "groq_api_key", None)
+    token = _token(client)
+
+    response = _chat(client, token, {"message": "hello"})
+
+    assert _error_event(response)["code"] == "llm_not_configured"
+    assert "Traceback (most recent call last)" in caplog.text
+    assert token not in caplog.text
+    assert genie.settings.groq_api_key is None
+
+
+@pytest.mark.parametrize(
+    "error_code",
+    [
+        "llm_unauthorized",
+        "llm_model_unavailable",
+        "llm_rate_limited",
+        "llm_unavailable",
+        "llm_tool_format",
+    ],
+)
+def test_chat_reports_and_logs_model_failures(client, db_session, monkeypatch, caplog, error_code):
+    from app.config import settings
+    from app.genie.llm import LLMError
+    import app.routers.genie as genie
+
+    _enable_test_mode(monkeypatch, db_session)
+    monkeypatch.setattr(settings, "genie_test_mode", False)
+    monkeypatch.setattr(settings, "groq_api_key", "test-api-key")
+
+    class FailingLLM:
+        usage = {"prompt_tokens": 0, "completion_tokens": 0}
+
+        async def stream(self, *_args, **_kwargs):
+            raise LLMError(
+                error_code,
+                f"provider detail {token} test-api-key {settings.database_url}",
+            )
+            yield {}
+
+    monkeypatch.setattr(genie, "GroqLLM", FailingLLM)
+    token = _token(client)
+    response = _chat(client, token, {"message": "hello"})
+
+    error = _error_event(response)
+    assert error["code"] == error_code
+    assert error["message"]
+    assert token not in error["message"]
+    assert "test-api-key" not in error["message"]
+    assert settings.database_url not in error["message"]
+    assert "Traceback (most recent call last)" in caplog.text
+    assert token not in caplog.text
+    assert "test-api-key" not in caplog.text
+    assert settings.database_url not in caplog.text
+
+
+def test_chat_reports_database_failure_while_creating_conversation(client, monkeypatch, caplog):
+    from app.config import settings
+    from sqlalchemy.orm import Session as SQLAlchemySession
+
+    from app.models import GenieConversation
+
+    token = _token(client)
+    original_commit = SQLAlchemySession.commit
+
+    def fail_conversation_commit(session):
+        if any(isinstance(row, GenieConversation) for row in session.new):
+            raise OperationalError(
+                "INSERT genie_conversations",
+                {},
+                RuntimeError(f"database unavailable {token} {settings.database_url}"),
+            )
+        return original_commit(session)
+
+    monkeypatch.setattr(SQLAlchemySession, "commit", fail_conversation_commit)
+    response = _chat(client, token, {"message": "hello"})
+
+    assert response.status_code == 200
+    assert "text/event-stream" in response.headers["content-type"]
+    assert _error_event(response)["code"] == "genie_db_error"
+    assert "Traceback (most recent call last)" in caplog.text
+    assert token not in caplog.text
+    assert settings.database_url not in caplog.text
+
+
+def test_chat_reports_internal_gateway_failure(client, db_session, monkeypatch, caplog):
+    from app.config import settings
+    from app.genie.gateway import MCPGatewayError
+    import app.routers.genie as genie
+
+    _enable_test_mode(monkeypatch, db_session)
+    monkeypatch.setattr(settings, "genie_test_mode", False)
+    monkeypatch.setattr(settings, "groq_api_key", "test-api-key")
+
+    class FailingGateway:
+        def __init__(self, token, _internal_url=None):
+            self.token = token
+
+        async def __aenter__(self):
+            raise MCPGatewayError(
+                f"internal MCP call failed {self.token} test-api-key {settings.database_url}"
+            )
+
+        async def __aexit__(self, *_args):
+            return None
+
+    monkeypatch.setattr(genie, "MCPToolGateway", FailingGateway)
+    token = _token(client)
+    response = _chat(client, token, {"message": "hello"})
+
+    assert _error_event(response)["code"] == "genie_tool_gateway_error"
+    assert "Traceback (most recent call last)" in caplog.text
+    assert token not in caplog.text
+    assert "test-api-key" not in caplog.text
+    assert settings.database_url not in caplog.text
+
+
+def test_unexpected_chat_failure_uses_generic_code_and_logs_traceback(client, db_session, monkeypatch, caplog):
+    from app.config import settings
+    import app.routers.genie as genie
+
+    _enable_test_mode(monkeypatch, db_session)
+    monkeypatch.setattr(settings, "genie_test_mode", False)
+    monkeypatch.setattr(settings, "groq_api_key", "test-api-key")
+
+    class UnexpectedGateway(FakeGateway):
+        def __init__(self, token, _internal_url=None):
+            self.token = token
+
+        def openai_tools(self):
+            raise RuntimeError(
+                f"unexpected failure {self.token} test-api-key {settings.database_url}"
+            )
+
+    monkeypatch.setattr(genie, "MCPToolGateway", UnexpectedGateway)
+    token = _token(client)
+    response = _chat(client, token, {"message": "hello"})
+
+    assert _error_event(response)["code"] == "genie_internal_error"
+    assert "Traceback (most recent call last)" in caplog.text
+    assert token not in caplog.text
+    assert "test-api-key" not in caplog.text
+    assert settings.database_url not in caplog.text
+
+
+def test_genie_conversations_are_in_startup_metadata(monkeypatch):
+    from app.main import Base, create_tables, engine
+    from app.models import GenieConversation
+
+    calls = []
+    monkeypatch.setattr(Base.metadata, "create_all", lambda bind: calls.append(bind))
+
+    create_tables()
+
+    assert calls == [engine]
+    assert Base.metadata.tables["genie_conversations"] is GenieConversation.__table__
+
+
+def test_internal_mcp_url_uses_runtime_port(monkeypatch):
+    from types import SimpleNamespace
+
+    from app.config import settings
+    from app.routers.genie import _internal_mcp_url
+
+    monkeypatch.setattr(settings, "mcp_internal_url", "http://127.0.0.1:8000/mcp")
+    monkeypatch.setenv("PORT", "9123")
+    request = SimpleNamespace(scope={"server": ("0.0.0.0", 8000)})
+
+    assert _internal_mcp_url(request) == "http://127.0.0.1:9123/mcp"

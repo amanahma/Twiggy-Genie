@@ -80,3 +80,75 @@ def test_groq_missing_key_is_explicit(monkeypatch):
     with pytest.raises(LLMError) as error:
         _collect(GroqLLM())
     assert error.value.code == "llm_not_configured"
+
+
+@pytest.mark.parametrize(
+    ("status_code", "body", "attempts", "expected_code"),
+    [
+        (401, '{"error":{"message":"secret-provider-detail"}}', 1, "llm_unauthorized"),
+        (404, '{"error":{"message":"secret-provider-detail"}}', 1, "llm_model_unavailable"),
+        (400, '{"error":{"code":"model_decommissioned"}}', 1, "llm_model_unavailable"),
+        (429, '{"error":{"message":"secret-provider-detail"}}', 4, "llm_rate_limited"),
+        (503, '{"error":{"message":"secret-provider-detail"}}', 4, "llm_unavailable"),
+        (400, '{"error":{"code":"tool_use_failed"}}', 2, "llm_tool_format"),
+    ],
+)
+def test_groq_http_errors_are_classified_without_returning_provider_details(
+    monkeypatch, status_code, body, attempts, expected_code
+):
+    from app.config import settings
+
+    monkeypatch.setattr(settings, "groq_api_key", "test-api-key")
+    async def no_wait(_seconds):
+        return None
+
+    monkeypatch.setattr("app.genie.llm.asyncio.sleep", no_wait)
+    remaining = [httpx.Response(status_code, text=body) for _ in range(attempts)]
+    client = httpx.AsyncClient(
+        transport=httpx.MockTransport(lambda _request: remaining.pop(0))
+    )
+    with pytest.raises(LLMError) as error:
+        _collect(GroqLLM(client))
+    asyncio.run(client.aclose())
+    assert error.value.code == expected_code
+    assert "secret-provider-detail" not in error.value.message
+    assert "test-api-key" not in error.value.message
+
+
+def test_groq_rejects_malformed_tool_arguments_explicitly(monkeypatch):
+    from app.config import settings
+
+    monkeypatch.setattr(settings, "groq_api_key", "test-api-key")
+    response_body = _sse({
+        "choices": [{"delta": {"tool_calls": [{
+            "index": 0,
+            "function": {"name": "search_restaurants", "arguments": "{"},
+        }]}}],
+    })
+    client = httpx.AsyncClient(
+        transport=httpx.MockTransport(lambda _request: httpx.Response(200, text=response_body))
+    )
+
+    with pytest.raises(LLMError) as error:
+        _collect(GroqLLM(client))
+
+    asyncio.run(client.aclose())
+    assert error.value.code == "llm_tool_format"
+    assert "test-api-key" not in error.value.message
+
+
+def test_mcp_gateway_wraps_transport_failures():
+    from app.genie.gateway import MCPGatewayError, MCPToolGateway
+
+    class FailedSession:
+        async def call_tool(self, *_args, **_kwargs):
+            raise RuntimeError("transport failure")
+
+    gateway = MCPToolGateway("test-token", "http://127.0.0.1:8000/mcp")
+    gateway.session = FailedSession()
+
+    async def call():
+        await gateway.call("view_cart", {})
+
+    with pytest.raises(MCPGatewayError):
+        asyncio.run(call())

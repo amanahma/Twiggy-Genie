@@ -1,5 +1,7 @@
 import json
 import logging
+import os
+import sys
 import time
 import uuid
 from collections import defaultdict, deque
@@ -8,6 +10,7 @@ from fastapi import APIRouter, Depends, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, StrictBool
 from sqlalchemy import select
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from app.config import settings
@@ -20,6 +23,7 @@ from app.genie.gate import (
 )
 from app.genie.gateway import (
     MODEL_TOOLS,
+    MCPGatewayError,
     MCPToolGateway,
     compact_result,
     summarize,
@@ -33,6 +37,14 @@ from app.security import current_user
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/genie", tags=["genie"])
 _calls: dict[str, deque[float]] = defaultdict(deque)
+LLM_ERROR_MESSAGES = {
+    "llm_not_configured": "Genie is not configured. Please contact support.",
+    "llm_unauthorized": "Genie could not authenticate with the language model.",
+    "llm_model_unavailable": "The configured language model is unavailable. Check GROQ_MODEL.",
+    "llm_rate_limited": "The language model is rate limiting requests. Try again shortly.",
+    "llm_unavailable": "The language model is temporarily unavailable. Please try again.",
+    "llm_tool_format": "The language model returned a tool request that could not be safely processed.",
+}
 
 
 class ChatInput(BaseModel):
@@ -47,6 +59,25 @@ class ChatInput(BaseModel):
 
 def _frame(event: str, data: dict) -> str:
     return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False, separators=(',', ':'))}\n\n"
+
+
+def _error_stream_response(code: str, message: str) -> StreamingResponse:
+    async def stream():
+        yield _frame("error", _error_event(code, message))
+        yield _frame("done", {
+            "tool_calls": 0,
+            "llm_calls": 0,
+            "latency_ms": 0,
+            "prompt_tokens": 0,
+            "completion_tokens": 0,
+            "model": settings.groq_model,
+        })
+
+    return StreamingResponse(
+        stream(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
 
 
 def _load_conversation(conversation_id: uuid.UUID, user_id, session: Session):
@@ -93,6 +124,52 @@ def _error_event(code: str, message: str) -> dict:
     return {"code": code, "message": message}
 
 
+def _redact_exception(exception: BaseException, secrets: tuple[str, ...], seen: set[int] | None = None) -> None:
+    seen = seen or set()
+    if id(exception) in seen:
+        return
+    seen.add(id(exception))
+    exception.args = tuple(_redact_value(value, secrets) for value in exception.args)
+    for nested in (
+        exception.__cause__,
+        exception.__context__,
+        getattr(exception, "orig", None),
+    ):
+        if isinstance(nested, BaseException):
+            _redact_exception(nested, secrets, seen)
+
+
+def _redact_value(value, secrets: tuple[str, ...]):
+    if isinstance(value, str):
+        for secret in secrets:
+            if secret:
+                value = value.replace(secret, "[REDACTED]")
+        return value
+    if isinstance(value, tuple):
+        return tuple(_redact_value(item, secrets) for item in value)
+    if isinstance(value, list):
+        return [_redact_value(item, secrets) for item in value]
+    if isinstance(value, dict):
+        return {
+            _redact_value(key, secrets): _redact_value(item, secrets)
+            for key, item in value.items()
+        }
+    return value
+
+
+def _log_exception(message: str, bearer_token: str | None = None) -> None:
+    exc_type, exception, traceback = sys.exc_info()
+    secrets = tuple(filter(None, (
+        bearer_token,
+        settings.groq_api_key,
+        settings.database_url,
+        settings.test_database_url,
+    )))
+    if exception is not None:
+        _redact_exception(exception, secrets)
+    logger.exception(message, exc_info=(exc_type, exception, traceback))
+
+
 def _assistant_order_text(order: dict) -> str:
     short_id = str(order.get("id", ""))[:8]
     return (
@@ -102,6 +179,9 @@ def _assistant_order_text(order: dict) -> str:
 
 
 def _internal_mcp_url(request: Request) -> str:
+    runtime_port = os.getenv("PORT")
+    if runtime_port:
+        return f"http://127.0.0.1:{runtime_port}/mcp"
     if settings.mcp_internal_url:
         return settings.mcp_internal_url
     server = request.scope.get("server")
@@ -122,24 +202,37 @@ async def chat(
         raise ApiError(422, "validation_error", "action must be confirm")
 
     user, profile, _ = auth
+    bearer_token = request.headers.get("authorization", "").removeprefix("Bearer ").strip()
+    conversation_id = None
     if body.conversation_id:
         try:
             conversation_id = uuid.UUID(body.conversation_id)
         except ValueError:
             raise ApiError(404, "conversation_not_found", "conversation not found")
-        conversation = _load_conversation(conversation_id, user.id, session)
-        if conversation is None:
-            raise ApiError(404, "conversation_not_found", "conversation not found")
-    else:
-        conversation = GenieConversation(user_id=user.id, messages=[], pending=None)
-        session.add(conversation)
-        session.commit()
-        session.refresh(conversation)
-        conversation_id = conversation.id
+    try:
+        if conversation_id is not None:
+            conversation = _load_conversation(conversation_id, user.id, session)
+            if conversation is None:
+                raise ApiError(404, "conversation_not_found", "conversation not found")
+        else:
+            conversation = GenieConversation(user_id=user.id, messages=[], pending=None)
+            session.add(conversation)
+            session.commit()
+            session.refresh(conversation)
+            conversation_id = conversation.id
+    except SQLAlchemyError:
+        _log_exception("Genie conversation database operation failed", bearer_token)
+        try:
+            session.rollback()
+        except SQLAlchemyError:
+            _log_exception("Genie conversation database rollback failed", bearer_token)
+        return _error_stream_response(
+            "genie_db_error",
+            "Genie could not access your conversation. Please try again.",
+        )
 
     messages = list(conversation.messages or [])
     pending = dict(conversation.pending) if conversation.pending else None
-    bearer_token = request.headers.get("authorization", "").removeprefix("Bearer ").strip()
     conversation_id_text = str(conversation_id)
     profile_context = {
         "diet": profile.diet,
@@ -329,10 +422,27 @@ async def chat(
                     messages.append({"role": "assistant", "content": fallback_text})
             _save_conversation(conversation_id, user.id, messages, pending)
         except LLMError as exc:
-            yield _frame("error", _error_event(exc.code, exc.message))
+            _log_exception("Genie language model request failed", bearer_token)
+            code = exc.code if exc.code in LLM_ERROR_MESSAGES else "llm_unavailable"
+            yield _frame("error", _error_event(code, LLM_ERROR_MESSAGES[code]))
+        except SQLAlchemyError:
+            _log_exception("Genie conversation database operation failed", bearer_token)
+            yield _frame("error", _error_event(
+                "genie_db_error",
+                "Genie could not access your conversation. Please try again.",
+            ))
+        except MCPGatewayError:
+            _log_exception("Genie internal MCP gateway failed", bearer_token)
+            yield _frame("error", _error_event(
+                "genie_tool_gateway_error",
+                "Genie could not access its internal tools. Please try again.",
+            ))
         except Exception:
-            logger.exception("Genie chat stream failed")
-            yield _frame("error", _error_event("genie_unavailable", "Genie could not complete that request. Please try again."))
+            _log_exception("Unexpected Genie chat failure", bearer_token)
+            yield _frame("error", _error_event(
+                "genie_internal_error",
+                "Genie encountered an unexpected internal error. Please try again.",
+            ))
         finally:
             elapsed = int((time.monotonic() - started) * 1000)
             yield _frame("done", {

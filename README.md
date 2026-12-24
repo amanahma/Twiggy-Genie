@@ -69,6 +69,8 @@ The chat and order tracker use Server-Sent Events:
 | `error` | Safe user-facing error code and message |
 | `done` | Turn metrics, including tool/model calls and token usage |
 
+`error.code` distinguishes missing configuration (`llm_not_configured`), model authentication/model availability (`llm_unauthorized`, `llm_model_unavailable`), provider limits/outages or invalid tool format (`llm_rate_limited`, `llm_unavailable`, `llm_tool_format`), database failures (`genie_db_error`), internal MCP failures (`genie_tool_gateway_error`), and unexpected failures (`genie_internal_error`). Detailed tracebacks stay in server logs; event messages do not expose credentials or database details.
+
 ### Configure and try Genie
 
 Set `GROQ_API_KEY` in the deployment host's environment dashboard (for Render, the Web Service's Environment page). Do not commit the key or put it in frontend configuration. The backend reads `GROQ_MODEL`, defaulting to `llama-3.3-70b-versatile`; set a compatible tool-calling model in the dashboard if needed.
@@ -82,7 +84,7 @@ For local use, add the key to the git-ignored backend `.env`, then start the bac
 | `GENIE_TEST_MODE` | Enables local `test_script` requests | `false` |
 | `GENIE_MAX_STEPS` | Maximum model/tool-loop steps per turn | `8` |
 | `GENIE_RATE_LIMIT_PER_MIN` | Per-user chat requests per minute | `30` |
-| `MCP_INTERNAL_URL` | Internal authenticated MCP endpoint | `http://127.0.0.1:8000/mcp` |
+| `MCP_INTERNAL_URL` | Optional internal MCP endpoint override when runtime `PORT` is unset | unset |
 
 ## Prerequisites
 
