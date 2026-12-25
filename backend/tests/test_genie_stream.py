@@ -120,19 +120,23 @@ def _search_gateway(monkeypatch, db_session):
             type(self).searches.append(dict(arguments))
             if arguments.get("q") or arguments.get("query"):
                 return {"ok": True, "error_code": None, "message": "", "data": {"items": [], "total": 0}}
+            restaurant_name = "Dragon Express" if arguments.get("spice_min") else "South Cafe"
+            cuisine = "Chinese" if arguments.get("spice_min") else "South Indian"
+            dish_name = "Schezwan Noodles" if arguments.get("spice_min") else "Idli"
+            spice_level = 4 if arguments.get("spice_min") else 0
             return {"ok": True, "error_code": None, "message": "", "data": {
                 "items": [{
                     "id": "R001",
-                    "name": "South Cafe",
-                    "cuisine": "South Indian",
+                    "name": restaurant_name,
+                    "cuisine": cuisine,
                     "rating": 4.7,
                     "eta_minutes": 25,
                     "matching_dishes": [{
                         "id": "D0001",
-                        "name": "Idli",
+                        "name": dish_name,
                         "price": 100,
                         "veg_type": "veg",
-                        "spice_level": 0,
+                        "spice_level": spice_level,
                         "eta_minutes": 25,
                     }],
                 }],
@@ -142,6 +146,27 @@ def _search_gateway(monkeypatch, db_session):
     _enable_test_mode(monkeypatch, db_session)
     monkeypatch.setattr(genie, "MCPToolGateway", SearchGateway)
     return SearchGateway
+
+
+def test_broader_search_preserves_structured_and_query_only_limits():
+    from app.routers.genie import _broader_search_arguments
+
+    text = "South Indian food between 100 and 300, within 25 minutes, spice level 2 or less"
+    broader = _broader_search_arguments({
+        "query": text,
+        "min_price": 150,
+        "max_eta_minutes": 40,
+        "spice_max": 3,
+    }, text)
+
+    assert broader == {
+        "min_price": 150,
+        "max_eta_minutes": 40,
+        "spice_max": 2,
+        "max_price": 300,
+        "max_eta": 25,
+        "cuisine": "South Indian",
+    }
 
 
 def test_missing_restaurant_fallback_uses_only_broader_tool_results(client, db_session, monkeypatch):
@@ -171,11 +196,12 @@ def test_missing_restaurant_fallback_uses_only_broader_tool_results(client, db_s
 
 def test_no_availability_claim_when_broader_search_returns_results(client, db_session, monkeypatch):
     _search_gateway(monkeypatch, db_session)
-    response = _chat(client, _token(client, diet="jain", city="Bengaluru"), {
-        "message": "jain gluten-free options",
+    request = "Chinese food under 300, within 30 minutes, spicy"
+    response = _chat(client, _token(client, diet="veg", city="Bengaluru"), {
+        "message": request,
         "test_script": [
             {"tool_calls": [{"name": "search_restaurants", "arguments": {
-                "city": "Bengaluru", "q": "jain gluten-free", "open_only": True,
+                "city": "Bengaluru", "q": request, "open_only": True,
             }}]},
             {"text": "There are no options available."},
         ],
@@ -183,10 +209,50 @@ def test_no_availability_claim_when_broader_search_returns_results(client, db_se
 
     rows = _events(response)
     reply = "".join(data.get("text", "") for name, data in rows if name == "token")
-    assert any(data.get("source") == "automatic_broad_search" for name, data in rows if name == "tool_call")
-    assert "South Cafe" in reply
-    assert "Idli" in reply
+    broad_call = next(
+        data for name, data in rows
+        if name == "tool_call" and data.get("source") == "automatic_broad_search"
+    )
+    assert broad_call["arguments"] == {
+        "city": "Bengaluru",
+        "open_only": True,
+        "cuisine": "Chinese",
+        "max_price": 300,
+        "max_eta": 30,
+        "spice_min": 3,
+    }
+    assert "Dragon Express" in reply
+    assert "Schezwan Noodles" in reply
     assert "no options" not in reply.lower()
+
+
+def test_broader_results_require_user_agreement_before_cart_addition(client, db_session, monkeypatch):
+    SearchGateway = _search_gateway(monkeypatch, db_session)
+    token = _token(client, city="Delhi")
+    response = _chat(client, token, {
+        "message": "chicken biryani",
+        "test_script": [
+            {"tool_calls": [{"name": "search_restaurants", "arguments": {
+                "city": "Delhi", "q": "chicken biryani", "open_only": True,
+            }}]},
+            {"tool_calls": [{"name": "add_to_cart", "arguments": {
+                "dish_id": "D0001", "quantity": 1,
+            }}]},
+        ],
+    })
+
+    rows = _events(response)
+    reply = "".join(data.get("text", "") for name, data in rows if name == "token")
+    added = next(data for name, data in rows if name == "tool_result" and data["name"] == "add_to_cart")
+    cart = client.get("/api/cart", headers={"Authorization": f"Bearer {token}"})
+    assert added["ok"] is False
+    assert added["error_code"] == "alternative_requires_consent"
+    assert cart.status_code == 200
+    assert cart.json()["items"] == []
+    assert len(SearchGateway.searches) == 2
+    assert "couldn't find chicken biryani" in reply
+    assert "Idli" in reply
+    assert "Would you like me to add it?" in reply
 
 
 def test_repeated_searches_stop_and_offer_a_real_alternative(client, db_session, monkeypatch):

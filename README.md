@@ -207,6 +207,7 @@ Set the following environment variables in your deployment dashboard:
 | `SIM_SPEED` | Simulated time multiplier | `1` |
 | `CONFIRMATION_TTL_SECONDS` | Confirmation lifetime in seconds | `300` |
 | `EVAL_TOKEN_ENABLED` | Enables `POST /api/eval/token` | `true` |
+| `EVAL_TOKEN_RATE_LIMIT` | Maximum eval-token requests per IP per rolling minute | `300` |
 | `PORT` | Platform-assigned web port | Set automatically by Render |
 
 ### Seed once against production

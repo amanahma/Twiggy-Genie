@@ -39,6 +39,16 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/genie", tags=["genie"])
 _calls: dict[str, deque[float]] = defaultdict(deque)
 MAX_SEARCH_CALLS_PER_TURN = 2
+SEARCH_CUISINES = (
+    "North Indian",
+    "South Indian",
+    "Street Food",
+    "Biryani",
+    "Chinese",
+    "Desserts",
+    "Healthy",
+    "Seafood",
+)
 LLM_ERROR_MESSAGES = {
     "llm_not_configured": "Genie is not configured. Please contact support.",
     "llm_unauthorized": "Genie could not authenticate with the language model.",
@@ -63,8 +73,164 @@ def _frame(event: str, data: dict) -> str:
     return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False, separators=(',', ':'))}\n\n"
 
 
-def _broader_search_arguments(arguments: dict) -> dict:
-    return {key: value for key, value in arguments.items() if key not in {"q", "query"}}
+def _number_from_pattern(pattern: re.Pattern, text: str) -> int | None:
+    match = pattern.search(text)
+    return int(match.group(1).replace(",", "")) if match else None
+
+
+_PRICE_MAX = re.compile(
+    r"\b(?:under|below|less than|up to|at most|no more than|no higher than|within|"
+    r"max(?:imum)?(?:\s+price)?|budget(?:\s+(?:of|is))?)\s*"
+    r"(?:₹\s*|rs\.?\s*|inr\s*)?([\d,]+)\b(?!\s*(?:minutes?|mins?)\b)",
+    re.IGNORECASE,
+)
+_PRICE_MIN = re.compile(
+    r"\b(?:over|above|more than|at least|min(?:imum)?(?:\s+price)?|from)\s*"
+    r"(?:₹\s*|rs\.?\s*|inr\s*)?([\d,]+)\b(?!\s*(?:minutes?|mins?)\b)",
+    re.IGNORECASE,
+)
+_PRICE_RANGE = re.compile(
+    r"\b(?:between\s*(?:₹\s*|rs\.?\s*|inr\s*)?([\d,]+)\s+and\s+"
+    r"(?:₹\s*|rs\.?\s*|inr\s*)?([\d,]+)|"
+    r"(?:₹\s*|rs\.?\s*|inr\s*)?([\d,]+)\s*(?:-|to)\s*"
+    r"(?:₹\s*|rs\.?\s*|inr\s*)?([\d,]+))\b",
+    re.IGNORECASE,
+)
+_ETA_MAX = re.compile(
+    r"\b(?:arriv(?:e|es|ing)(?:\s+(?:in|within))?|delivery(?:\s+(?:in|within))?|"
+    r"within|under|at most|no more than|max(?:imum)?(?:\s+eta)?|eta(?:\s+(?:of|in))?)"
+    r"\s*(\d+)\s*(?:minutes?|mins?)\b",
+    re.IGNORECASE,
+)
+_SPICE_LEVEL = re.compile(
+    r"\bspice(?:\s+level)?\s*(?:(?:is|of)\s*)?"
+    r"(>=|<=|>|<|at least|at most|above|below|under|over|no more than|up to)?\s*([0-5])\b"
+    r"(?:\s*(or\s+(?:less|lower|below|more|higher|above)))?",
+    re.IGNORECASE,
+)
+_CUISINE_FROM_LABEL = re.compile(
+    r"\bcuisine\s*(?:is\s+|of\s+|[:=]\s*)?([A-Za-z][A-Za-z -]{0,30}?)"
+    r"(?=\s+(?:food|under|below|within|with|for|and|or)\b|[,.;]|$)",
+    re.IGNORECASE,
+)
+_CUISINE_BEFORE_LABEL = re.compile(r"\b([A-Za-z][A-Za-z -]{0,30}?)\s+cuisine\b", re.IGNORECASE)
+_CUISINE_WITH_FOOD = re.compile(
+    r"\b(?:want|prefer|craving|like|looking for|order|get me)\s+(?:some\s+)?"
+    r"([A-Za-z][A-Za-z -]{0,30}?)\s+food\b",
+    re.IGNORECASE,
+)
+
+
+def _stated_search_limits(text: str) -> dict:
+    limits = {}
+    max_price = _number_from_pattern(_PRICE_MAX, text)
+    min_price = _number_from_pattern(_PRICE_MIN, text)
+    max_eta = _number_from_pattern(_ETA_MAX, text)
+    price_range = _PRICE_RANGE.search(text)
+    if price_range:
+        lower = price_range.group(1) or price_range.group(3)
+        upper = price_range.group(2) or price_range.group(4)
+        min_price = max(min_price or 0, int(lower.replace(",", "")))
+        max_price = min(max_price, int(upper.replace(",", ""))) if max_price is not None else int(upper.replace(",", ""))
+    if max_price is not None:
+        limits["max_price"] = max_price
+    if min_price is not None:
+        limits["min_price"] = min_price
+    if max_eta is not None:
+        limits["max_eta"] = max_eta
+
+    spice = _SPICE_LEVEL.search(text)
+    if spice:
+        operator, level_text, trailing_operator = spice.groups()
+        operator = (operator or trailing_operator or "").lower()
+        level = int(level_text)
+        if operator and operator.lower() in {
+            ">=", ">", "at least", "above", "over", "or more", "or higher", "or above",
+        }:
+            limits["spice_min"] = level + (operator in {">", "above", "over"})
+        elif operator and operator.lower() in {
+            "<=", "<", "at most", "below", "under", "no more than", "up to",
+            "or less", "or lower", "or below",
+        }:
+            limits["spice_max"] = level - (operator in {"<", "below", "under"})
+        else:
+            limits["spice_min"] = limits["spice_max"] = level
+    elif re.search(r"\b(?:not(?: too)? spicy|mild|mildly spiced|less spicy|low spice)\b", text, re.IGNORECASE):
+        limits["spice_max"] = 2
+    elif re.search(r"\b(?:very spicy|extra spicy|spicy|hot)\b", text, re.IGNORECASE):
+        limits["spice_min"] = 3
+
+    cuisines = []
+    for cuisine in SEARCH_CUISINES:
+        escaped = re.escape(cuisine)
+        cue = re.compile(
+            rf"(?:\b{escaped}\s+(?:food|cuisine|style|dishes|restaurants?)\b|"
+            rf"\bcuisine\s+(?:is\s+|of\s+)?{escaped}\b|"
+            rf"\b(?:want|prefer|craving|like|looking for)\s+(?:some\s+)?{escaped}\b)",
+            re.IGNORECASE,
+        )
+        if cue.search(text) and not re.search(
+            rf"\b(?:no|not|without|avoid|exclude|skip)\s+(?:any\s+)?{escaped}\b",
+            text,
+            re.IGNORECASE,
+        ):
+            cuisines.append(cuisine)
+    for pattern in (_CUISINE_FROM_LABEL, _CUISINE_BEFORE_LABEL, _CUISINE_WITH_FOOD):
+        for match in pattern.finditer(text):
+            candidate = match.group(1).strip(" ,.-")
+            if re.match(r"^(?:no|not|without|avoid|exclude|skip)\s+", candidate, re.IGNORECASE):
+                continue
+            candidate = re.sub(
+                r"^(?:(?:i|we)\s+)?(?:(?:want|prefer|craving|like|looking for|order|get me|some|a|an|the)\s+)+",
+                "",
+                candidate,
+                flags=re.IGNORECASE,
+            ).strip()
+            candidate = re.sub(
+                r"^(?:vegetarian|vegan|jain|gluten[- ]free|dairy[- ]free|spicy|mild)\s+",
+                "",
+                candidate,
+                flags=re.IGNORECASE,
+            ).strip()
+            if candidate and candidate.lower() not in {value.lower() for value in cuisines}:
+                cuisines.append(candidate)
+    if cuisines:
+        limits["cuisine"] = ",".join(cuisines)
+    return limits
+
+
+def _broader_search_arguments(arguments: dict, user_request: str) -> dict:
+    broader = {key: value for key, value in arguments.items() if key not in {"q", "query"}}
+    sources = [user_request, arguments.get("q") or "", arguments.get("query") or ""]
+    stated = {}
+    for source in sources:
+        for key, value in _stated_search_limits(source).items():
+            if key in {"max_price", "max_eta", "spice_max"}:
+                stated[key] = min(stated.get(key, value), value)
+            elif key in {"min_price", "spice_min"}:
+                stated[key] = max(stated.get(key, value), value)
+            elif key == "cuisine":
+                cuisines = list(dict.fromkeys((stated.get(key, "") + "," + value).strip(",").split(",")))
+                stated[key] = ",".join(cuisines)
+
+    for key in ("min_price", "spice_min"):
+        if key in stated:
+            existing = broader.get(key)
+            broader[key] = max(existing, stated[key]) if isinstance(existing, int) else stated[key]
+    for key in ("max_price", "spice_max"):
+        if key in stated:
+            existing = broader.get(key)
+            broader[key] = min(existing, stated[key]) if isinstance(existing, int) else stated[key]
+    if "max_eta" in stated:
+        existing_eta = [
+            broader[key]
+            for key in ("max_eta", "max_eta_minutes", "max_delivery_minutes")
+            if key in broader and broader[key] is not None
+        ]
+        broader["max_eta"] = min(existing_eta + [stated["max_eta"]])
+    if "cuisine" in stated:
+        broader["cuisine"] = stated["cuisine"]
+    return broader
 
 
 def _search_has_results(data: dict | None) -> bool:
@@ -303,6 +469,9 @@ async def chat(
         search_calls = 0
         last_search_data = None
         requested_search = None
+        specific_search_seen = False
+        specific_search_empty = False
+        broader_results_are_suggestions = False
         yield _frame("conversation", {"id": conversation_id_text})
         if body.message:
             messages.append({"role": "user", "content": body.message})
@@ -402,14 +571,19 @@ async def chat(
                         prompt_tokens = llm.usage["prompt_tokens"]
                         completion_tokens = llm.usage["completion_tokens"]
                     if not returned_calls:
-                        if _claims_no_search_results(step_text) and _search_has_results(last_search_data):
+                        if broader_results_are_suggestions:
+                            step_text = _search_fallback_text(last_search_data, requested_search)
+                        elif _claims_no_search_results(step_text) and _search_has_results(last_search_data):
                             step_text = _search_fallback_text(last_search_data, requested_search)
                         if step_text:
                             yield _frame("token", {"text": step_text})
                         messages.append({"role": "assistant", "content": step_text})
                         break
 
-                    if step_text:
+                    adding_suggestion = broader_results_are_suggestions and any(
+                        call.get("name") == "add_to_cart" for call in returned_calls
+                    )
+                    if step_text and not adding_suggestion:
                         yield _frame("token", {"text": step_text})
                     for call in returned_calls:
                         call["id"] = tool_call_id(call.get("id"))
@@ -441,6 +615,9 @@ async def chat(
                             "arguments": arguments,
                         })
                         repeated_or_excess_search = False
+                        alternative_requires_consent = (
+                            name == "add_to_cart" and broader_results_are_suggestions
+                        )
                         if name == "search_restaurants":
                             signature = json.dumps(arguments, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
                             repeated_or_excess_search = (
@@ -458,7 +635,11 @@ async def chat(
                                 )
                                 if isinstance(search_query, str):
                                     requested_search = requested_search or search_query
-                        if repeated_or_excess_search:
+                                    specific_search_seen = True
+                        if alternative_requires_consent:
+                            validation_error = "alternative_requires_consent"
+                            stop_after_search = True
+                        elif repeated_or_excess_search:
                             validation_error = "search_limit_reached"
                         else:
                             validation_error = gateway.validate(name, arguments)
@@ -467,6 +648,9 @@ async def chat(
                                 "ok": False,
                                 "error_code": validation_error,
                                 "message": (
+                                    "Broader results are suggestions. Ask the user to choose one before adding it."
+                                    if validation_error == "alternative_requires_consent"
+                                    else
                                     "Search again only with broader stated constraints, or use the existing results and stop."
                                     if validation_error == "search_limit_reached"
                                     else "That tool call was not available or its arguments were invalid."
@@ -480,7 +664,11 @@ async def chat(
                         if name == "search_restaurants" and outcome["ok"]:
                             last_search_data = outcome["data"]
                             search_query = arguments.get("q") or arguments.get("query")
-                            broader_arguments = _broader_search_arguments(arguments)
+                            if search_query:
+                                specific_search_empty = not _search_has_results(last_search_data)
+                            if not search_query and specific_search_seen and specific_search_empty and _search_has_results(last_search_data):
+                                broader_results_are_suggestions = True
+                            broader_arguments = _broader_search_arguments(arguments, body.message or "")
                             if (
                                 not _search_has_results(last_search_data)
                                 and search_query
@@ -521,6 +709,7 @@ async def chat(
                                 })
                                 if outcome["ok"]:
                                     last_search_data = outcome["data"]
+                                    broader_results_are_suggestions = _search_has_results(last_search_data)
                         result_data = compact_result(name, outcome["data"])
                         if broadened_search_used and isinstance(result_data, dict):
                             result_data["search_note"] = (

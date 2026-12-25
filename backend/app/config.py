@@ -11,6 +11,7 @@ class Settings(BaseSettings):
     sim_speed: float = Field(default=1.0, gt=0)
     confirmation_ttl_seconds: int = Field(default=300, ge=1)
     eval_token_enabled: bool = True
+    eval_token_rate_limit: int = Field(default=300, ge=1)
     travel_speed_kmh: int = 25
     travel_handoff_minutes: int = 5
     port: int = Field(default=8000, ge=1, le=65535)

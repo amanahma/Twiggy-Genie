@@ -27,7 +27,7 @@ def eval_token(body: EvalTokenInput, request: Request, session: Session = Depend
     bucket = _calls[ip]
     while bucket and bucket[0] < cutoff:
         bucket.popleft()
-    if len(bucket) >= 60:
+    if len(bucket) >= settings.eval_token_rate_limit:
         raise ApiError(429, "rate_limited", "too many eval token requests")
     bucket.append(monotonic())
 
