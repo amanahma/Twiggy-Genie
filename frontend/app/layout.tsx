@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import "./globals.css";
 import Header from "./Header";
+import GenieButton from "./GenieButton";
 
 export const metadata: Metadata = {
   title: "Twiggy Genie",
@@ -13,6 +14,7 @@ export default function RootLayout({ children }: Readonly<{ children: React.Reac
       <body>
         <Header />
         {children}
+        <GenieButton />
       </body>
     </html>
   );
