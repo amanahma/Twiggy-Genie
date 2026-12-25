@@ -2,7 +2,8 @@
 
 import { FormEvent, KeyboardEvent, useEffect, useRef, useState } from "react";
 import { api } from "../api";
-import { ServerEvent, streamSSE } from "../../lib/sse";
+import { ServerEvent, StreamError, streamSSE } from "../../lib/sse";
+import { clearSavedGenieChat, getGenieChatStorageKey } from "../../lib/genieChatStorage";
 
 type CartItem = {
   dish_id: string;
@@ -53,7 +54,17 @@ type Trace = {
   summary: string;
 };
 
-const CONVERSATION_KEY = "twiggy_genie_conversation";
+type SavedChat = { conversationId: string; messages: Message[] };
+const CONFIRMATION_PREFIXES = [
+  "yes please", "ok place it", "okay place it", "sure place it", "place the order",
+  "go ahead", "place it", "order it", "do it", "confirmed", "confirm", "yeah",
+  "yep", "yup", "haan", "yes", "ya", "ha", "y",
+];
+const NON_CONFIRMATION_WORDS = new Set([
+  "no", "nope", "not", "dont", "wait", "hold", "cancel", "stop", "but", "if",
+  "maybe", "first", "hmm", "change", "instead", "except", "and", "then",
+  "without", "also", "add", "more", "less",
+]);
 const SAMPLES = [
   "Something spicy under ₹300, no peanuts",
   "A light Jain lunch",
@@ -73,9 +84,22 @@ function renderBoldText(text: string) {
   });
 }
 
+function isConfirmationText(text: string) {
+  const words: string[] = text.toLowerCase().replace(/['’]/g, "").match(/[a-z0-9]+/g) || [];
+  if (!words.length || words.length > 6 || words.includes("dont") || words.includes("not")) return false;
+  if (words.some((word) => NON_CONFIRMATION_WORDS.has(word))) return false;
+  if (words.some((word, index) => word === "kar" && words[index + 1] === "do")) return false;
+  return CONFIRMATION_PREFIXES.some((prefix) => {
+    const prefixWords = prefix.split(" ");
+    return prefixWords.every((word, index) => words[index] === word);
+  });
+}
+
 export default function GeniePage() {
   const [conversationId, setConversationId] = useState("");
   const [messages, setMessages] = useState<Message[]>([]);
+  const [chatStorageKey, setChatStorageKey] = useState<string | null>(null);
+  const [chatHydrated, setChatHydrated] = useState(false);
   const [traces, setTraces] = useState<Trace[]>([]);
   const [cart, setCart] = useState<CartState | null>(null);
   const [preview, setPreview] = useState<Preview | null>(null);
@@ -90,9 +114,28 @@ export default function GeniePage() {
   const chatController = useRef<AbortController | null>(null);
   const orderController = useRef<AbortController | null>(null);
   const trackedOrderId = useRef("");
+  const requiresFreshPreview = useRef(false);
 
   useEffect(() => {
-    setConversationId(sessionStorage.getItem(CONVERSATION_KEY) || "");
+    const key = getGenieChatStorageKey();
+    setChatStorageKey(key);
+    if (key) {
+      try {
+        const saved = JSON.parse(localStorage.getItem(key) || "null") as SavedChat | null;
+        if (saved && typeof saved.conversationId === "string" && Array.isArray(saved.messages)) {
+          setConversationId(saved.conversationId);
+          requiresFreshPreview.current = true;
+          setMessages(saved.messages.filter((message) =>
+            message && typeof message.id === "string" &&
+            (message.role === "user" || message.role === "assistant") &&
+            typeof message.text === "string"
+          ));
+        }
+      } catch {
+        localStorage.removeItem(key);
+      }
+    }
+    setChatHydrated(true);
     api<CartState>("/api/cart").then(setCart).catch((cause) => {
       setError(cause instanceof Error ? cause.message : "Could not load your cart.");
     });
@@ -101,6 +144,15 @@ export default function GeniePage() {
       orderController.current?.abort();
     };
   }, []);
+
+  useEffect(() => {
+    if (!chatHydrated || !chatStorageKey) return;
+    if (conversationId || messages.length) {
+      localStorage.setItem(chatStorageKey, JSON.stringify({ conversationId, messages }));
+    } else {
+      localStorage.removeItem(chatStorageKey);
+    }
+  }, [chatHydrated, chatStorageKey, conversationId, messages]);
 
   useEffect(() => {
     transcriptRef.current?.scrollTo({ top: transcriptRef.current.scrollHeight, behavior: "smooth" });
@@ -136,7 +188,6 @@ export default function GeniePage() {
     const data = event.data;
     if (event.event === "conversation" && typeof data.id === "string") {
       setConversationId(data.id);
-      sessionStorage.setItem(CONVERSATION_KEY, data.id);
     } else if (event.event === "token" && typeof data.text === "string") {
       setMessages((current) => {
         const next = [...current];
@@ -167,6 +218,7 @@ export default function GeniePage() {
     } else if (event.event === "cart") {
       setCart(data as unknown as CartState);
     } else if (event.event === "preview") {
+      requiresFreshPreview.current = false;
       setPreview(data as unknown as Preview);
       setConfirmationStage("confirm");
       setLargeOrderConfirmed(false);
@@ -190,6 +242,10 @@ export default function GeniePage() {
 
   async function sendMessage(message: string | null, action?: "confirm") {
     if (running) return;
+    if (message && requiresFreshPreview.current && isConfirmationText(message)) {
+      setError("Ask Genie for a new preview before confirming.");
+      return;
+    }
     if (!localStorage.getItem("twiggy_token")) {
       setError("Sign in first to chat with Genie.");
       return;
@@ -208,21 +264,33 @@ export default function GeniePage() {
     }
     const controller = new AbortController();
     chatController.current = controller;
+    const conversationToUse = conversationId;
+    const send = (conversation_id: string | null) => streamSSE("/api/genie/chat", {
+      method: "POST",
+      signal: controller.signal,
+      body: {
+        message,
+        conversation_id,
+        ...(action ? {
+          action,
+          confirmation_id: preview?.confirmation_id || null,
+          confirm_high_value: largeOrderConfirmed,
+        } : {}),
+      },
+      onEvent: handleEvent,
+    });
     try {
-      await streamSSE("/api/genie/chat", {
-        method: "POST",
-        signal: controller.signal,
-        body: {
-          message,
-          conversation_id: conversationId || null,
-          ...(action ? {
-            action,
-            confirmation_id: preview?.confirmation_id || null,
-            confirm_high_value: largeOrderConfirmed,
-          } : {}),
-        },
-        onEvent: handleEvent,
-      });
+      try {
+        await send(conversationToUse || null);
+      } catch (cause) {
+        if (!(cause instanceof StreamError) || cause.code !== "conversation_not_found" || !conversationToUse) {
+          throw cause;
+        }
+        clearSavedGenieChat();
+        requiresFreshPreview.current = false;
+        setConversationId("");
+        await send(null);
+      }
     } catch (cause) {
       if (!controller.signal.aborted) {
         setError(cause instanceof Error ? cause.message : "Genie could not complete that request.");
@@ -250,7 +318,8 @@ export default function GeniePage() {
   }
 
   function newChat() {
-    sessionStorage.removeItem(CONVERSATION_KEY);
+    clearSavedGenieChat();
+    requiresFreshPreview.current = false;
     setConversationId("");
     setMessages([]);
     setTraces([]);

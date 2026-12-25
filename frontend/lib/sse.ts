@@ -12,6 +12,13 @@ type StreamOptions = {
   onEvent: (event: ServerEvent) => void;
 };
 
+export class StreamError extends Error {
+  constructor(message: string, readonly status: number, readonly code?: string) {
+    super(message);
+    this.name = "StreamError";
+  }
+}
+
 export async function streamSSE(path: string, options: StreamOptions): Promise<void> {
   const token = typeof window === "undefined" ? null : localStorage.getItem("twiggy_token");
   const response = await fetch(`${API_URL}${path}`, {
@@ -27,13 +34,15 @@ export async function streamSSE(path: string, options: StreamOptions): Promise<v
 
   if (!response.ok) {
     let message = "Could not connect to Genie.";
+    let code: string | undefined;
     try {
       const payload = await response.json();
       message = payload?.error?.message || message;
+      code = payload?.error?.code;
     } catch {
       // Use the safe generic message for non-JSON API failures.
     }
-    throw new Error(message);
+    throw new StreamError(message, response.status, code);
   }
   if (!response.body) {
     throw new Error("The server did not start a stream.");

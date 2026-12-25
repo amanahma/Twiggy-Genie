@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
+import { clearSavedGenieChat, USER_ID_KEY } from "../lib/genieChatStorage";
 
 export const AUTH_EVENT = "twiggy-auth-change";
 
@@ -21,7 +22,9 @@ export default function Header() {
   }, []);
 
   function logout() {
+    clearSavedGenieChat();
     localStorage.removeItem("twiggy_token");
+    localStorage.removeItem(USER_ID_KEY);
     sessionStorage.clear();
     window.dispatchEvent(new Event(AUTH_EVENT));
     router.push("/login");

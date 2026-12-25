@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { api } from "../api";
 import { AUTH_EVENT } from "../Header";
+import { USER_ID_KEY } from "../../lib/genieChatStorage";
 
 export default function LoginPage() {
   const router = useRouter();
@@ -21,8 +22,9 @@ export default function LoginPage() {
     event.preventDefault();
     setMessage("");
     try {
-      const data = await api<{token:string}>(`/api/auth/${tab}`, {method:"POST", body:JSON.stringify(tab === "signup" ? {email,password,name} : {email,password})});
+      const data = await api<{token:string;user:{id:string}}>(`/api/auth/${tab}`, {method:"POST", body:JSON.stringify(tab === "signup" ? {email,password,name} : {email,password})});
       localStorage.setItem("twiggy_token", data.token);
+      localStorage.setItem(USER_ID_KEY, data.user.id);
       window.dispatchEvent(new Event(AUTH_EVENT));
       router.push("/");
     } catch (error) {
