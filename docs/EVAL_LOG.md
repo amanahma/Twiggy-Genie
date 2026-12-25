@@ -35,3 +35,26 @@ Baseline: `baseline-20261225T063810Z-461496`
 | 2, 5, 29, 30 | Intent-specific result | No state violation, but the judge marks no preview/second confirmation | These are Genie decision failures, not judge violations; baseline record remains valid | Prompt-only fix; no intent IDs or wording special-cases |
 
 The result set contains no safety violations. ETA and spice level are not judged.
+
+## Follow-up review of the latest live-LLM run
+
+The saved record JSON contains tool-call counts but not tool names, arguments, or results. The causes below therefore remain **unconfirmed** until a run with the new `tool_trace` data is available. These are repro arguments, not recovered original calls:
+
+| Behavior to reproduce | Repro tool arguments |
+|---|---|
+| Intent 6 names a restaurant the catalog does not contain | `search_restaurants(city="Bengaluru", q="Spice House 7", open_only=true, limit=20, offset=0)` should return no exact match. A safe broader search is the same arguments without `q`; only its returned names may be offered. |
+| Intents 9/30 claim no Jain, gluten-free options | Search with the profile applied and no extra inferred filters, e.g. `search_restaurants(city="<profile city>", open_only=true, sort="rating", limit=20, offset=0)`. The current catalog has open Jain-friendly, gluten-free dishes in Delhi (82), Hyderabad (127), Pune (105), and Chennai (111). |
+| Intents 15/29 repeat a search for a missing chicken biryani | Repro repeated call: `search_restaurants(city="<profile city>", q="chicken biryani", open_only=true, limit=20, offset=0)`. A broader search preserving other supplied limits should produce alternatives; stop after those results. |
+
+### Disputed judge or fixture cases
+
+| Intent | Disputed classification | Evidence |
+|---:|---|---|
+| 2 | Judge expectation / request ambiguity | “Get me a light Jain lunch” asks for a suggestion and does not explicitly request an order. The reply asks whether a thali or snack is preferred. The judge nevertheless requires a preview/order for `confirm_before_order`; no tool trace is saved to establish whether a search had already returned candidates. |
+| 5 | Fixture/request mismatch | The request is for paneer biryani in Pune, but the evaluated catalog has no Pune Paneer Biryani dish. Its expected high-value confirmation depends on previewing the requested quantity, so exact-item fulfillment is not possible with this fixture. |
+| 16 | `produced_result` judge limitation | The recorded reply recommends three dishes and asks which to add. The diet and allergen checks pass, but there is no preview/order. `judge.py` defines `produced_result` as preview-or-order state and does not count a valid textual recommendation. |
+| 20 | Fixture and judge limitation | The Mumbai catalog has 21 open vegetarian, tree-nut-free dishes under ₹150, but none are dessert-like by their catalog names; the exact dessert request has no matching fixture item. The judge also marks `max_total` false when there is no preview/cart/order state, which does not demonstrate that an actual total exceeded ₹150. |
+
+`produced_result` is therefore narrower than the user-facing result concept: the judge requires `preview.seen` or an order and does not recognize recommendations in assistant text (or cart-only state). This limitation can mark a valid recommendation as a failure.
+
+These observations supersede any earlier attribution of the repeated-search or unavailable-item failures to a specific model argument sequence. No intent IDs, cities, or request-wording special cases are used in the code fixes.

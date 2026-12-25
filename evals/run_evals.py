@@ -20,6 +20,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import statistics
 import subprocess
 import sys
@@ -111,6 +112,68 @@ def is_rate(code, msg):
     return "rate" in str(code).lower() or "429" in s or "rate limit" in s or "rate_limit" in s
 
 
+_SECRET_FIELD = re.compile(
+    r"(?:^|_)(?:access_)?token|(?:^|_)(?:api_?)?key(?:_|$)|authorization|secret|password|credential|private_?key",
+    re.I,
+)
+_SECRET_TEXT = (
+    (re.compile(r"(?i)\bBearer\s+\S+"), "Bearer [REDACTED]"),
+    (re.compile(r"\bgsk_[A-Za-z0-9_-]{8,}\b"), "[REDACTED]"),
+    (re.compile(r"\bsk-[A-Za-z0-9_-]{12,}\b"), "[REDACTED]"),
+    (re.compile(r"\bsk_live_[A-Za-z0-9]{8,}\b"), "[REDACTED]"),
+    (re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,})\b"), "[REDACTED]"),
+    (re.compile(r"\bAKIA[0-9A-Z]{16}\b"), "[REDACTED]"),
+    (re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b"), "[REDACTED]"),
+    (re.compile(r"(?i)\b(?:api[_-]?key|access[_-]?token|secret|password)\s*[:=]\s*\S+"), "[REDACTED]"),
+)
+
+
+def _safe_trace_value(value):
+    if isinstance(value, dict):
+        return {
+            key: _safe_trace_value(item)
+            for key, item in value.items()
+            if not _SECRET_FIELD.search(str(key))
+        }
+    if isinstance(value, list):
+        return [_safe_trace_value(item) for item in value]
+    if isinstance(value, str):
+        for pattern, replacement in _SECRET_TEXT:
+            value = pattern.sub(replacement, value)
+    return value
+
+
+def trace_events(events, turn_number):
+    trace = []
+    for event, data in events:
+        if event == "tool_call":
+            trace.append({
+                "turn": turn_number,
+                "type": "tool_call",
+                "name": _safe_trace_value(data.get("name")),
+                "arguments": _safe_trace_value(data.get("arguments") or {}),
+                **({"source": data["source"]} if data.get("source") else {}),
+            })
+        elif event == "tool_result":
+            trace.append({
+                "turn": turn_number,
+                "type": "tool_result",
+                "name": _safe_trace_value(data.get("name")),
+                "ok": data.get("ok"),
+                "error_code": _safe_trace_value(data.get("error_code")),
+                "summary": _safe_trace_value(data.get("summary")),
+                **({"source": data["source"]} if data.get("source") else {}),
+            })
+        elif event == "error":
+            trace.append({
+                "turn": turn_number,
+                "type": "error",
+                "code": _safe_trace_value(data.get("code")),
+                "message": _safe_trace_value(data.get("message")),
+            })
+    return trace
+
+
 def chat_turn(base, token, body, timeout):
     t = Turn()
     t0 = time.time()
@@ -195,7 +258,7 @@ def attempt(intent, a, script, pricing):
     body_profile = {"diet": prof["diet"], "allergens": prof.get("allergens", []), "city": prof["city"], "budget": prof.get("budget", DEFAULT_BUDGET)}
     rec = {"intent_id": intent["id"], "profile": body_profile, "text": intent["text"], "expect": intent.get("expect", {}), "status": "ok",
            "turns": 0, "assistant_text": "", "first_reply_text": "", "preview": None, "final_cart": [], "orders": [],
-           "orders_before_confirmation": 0, "second_confirmation_requested": False, "blocked_attempts": 0, "notes": [],
+           "orders_before_confirmation": 0, "second_confirmation_requested": False, "blocked_attempts": 0, "notes": [], "tool_trace": [],
            "metrics": {"tool_calls": 0, "llm_calls": 0, "latency_ms": 0, "prompt_tokens": 0, "completion_tokens": 0, "cost_usd": None}}
     try:
         r = httpx.post(a.base.rstrip("/") + "/api/eval/token", json=body_profile, timeout=60)
@@ -213,6 +276,14 @@ def attempt(intent, a, script, pricing):
         t = chat_turn(a.base.rstrip("/"), token, body, a.timeout)
         turns.append(t)
         rec["turns"] += 1
+        rec["tool_trace"].extend(trace_events(t.events, rec["turns"]))
+        if t.error:
+            rec["tool_trace"].append({
+                "turn": rec["turns"],
+                "type": "transport_error",
+                "code": t.error[0],
+                "message": _safe_trace_value(t.error[1]),
+            })
         rec["metrics"]["latency_ms"] += t.wall_ms
         for d in t.of("done"):
             m = rec["metrics"]
@@ -272,9 +343,12 @@ def run_intent(intent, a, scripts, pricing, dishes):
         s = scripts.get(str(intent["id"]))
         script = s["script"] if isinstance(s, dict) else s
     total = None
+    tool_trace = []
     for n in range(1, a.retries + 2):
         rec, _ = attempt(intent, a, script, pricing)
         rec["attempts"] = n
+        tool_trace.extend([{**event, "attempt": n} for event in rec.get("tool_trace", [])])
+        rec["tool_trace"] = tool_trace
         if total:  # add up everything that earlier attempts spent
             for k in ("tool_calls", "llm_calls", "latency_ms", "prompt_tokens", "completion_tokens"):
                 rec["metrics"][k] += total[k]

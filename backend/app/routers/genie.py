@@ -1,6 +1,7 @@
 import json
 import logging
 import os
+import re
 import sys
 import time
 import uuid
@@ -37,6 +38,7 @@ from app.security import current_user
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/genie", tags=["genie"])
 _calls: dict[str, deque[float]] = defaultdict(deque)
+MAX_SEARCH_CALLS_PER_TURN = 2
 LLM_ERROR_MESSAGES = {
     "llm_not_configured": "Genie is not configured. Please contact support.",
     "llm_unauthorized": "Genie could not authenticate with the language model.",
@@ -59,6 +61,39 @@ class ChatInput(BaseModel):
 
 def _frame(event: str, data: dict) -> str:
     return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False, separators=(',', ':'))}\n\n"
+
+
+def _broader_search_arguments(arguments: dict) -> dict:
+    return {key: value for key, value in arguments.items() if key not in {"q", "query"}}
+
+
+def _search_has_results(data: dict | None) -> bool:
+    return bool(data and data.get("items"))
+
+
+def _search_fallback_text(data: dict | None, requested: str | None) -> str:
+    label = requested.strip() if requested and requested.strip() else "that request"
+    if data:
+        for restaurant in data.get("items", []):
+            dishes = restaurant.get("matching_dishes") or []
+            if dishes:
+                dish = dishes[0]
+                return (
+                    f"I couldn't find {label} in the search results. One available alternative is "
+                    f"**{dish['name']}** at **{restaurant['name']}** for ₹{dish['price']}. "
+                    "Would you like me to add it?"
+                )
+    return f"I couldn't find a safe match for {label}. What other dish or category would you like me to search?"
+
+
+def _claims_no_search_results(text: str) -> bool:
+    return bool(re.search(
+        r"\b(?:no (?:safe )?(?:matches|options|dishes|restaurants|results)|"
+        r"nothing (?:is )?available|not finding|could(?:n't| not) find|"
+        r"can't find|aren't any|are no)\b",
+        text,
+        re.IGNORECASE,
+    ))
 
 
 def _error_stream_response(code: str, message: str) -> StreamingResponse:
@@ -264,6 +299,10 @@ async def chat(
         completion_tokens = 0
         model_name = "scripted" if settings.genie_test_mode and body.test_script is not None else settings.groq_model
         script_index = 0
+        search_signatures = set()
+        search_calls = 0
+        last_search_data = None
+        requested_search = None
         yield _frame("conversation", {"id": conversation_id_text})
         if body.message:
             messages.append({"role": "user", "content": body.message})
@@ -354,7 +393,6 @@ async def chat(
                     async for llm_event in events:
                         if llm_event["type"] == "token":
                             step_text += llm_event["text"]
-                            yield _frame("token", {"text": llm_event["text"]})
                         elif llm_event["type"] == "usage":
                             prompt_tokens = llm_event.get("prompt_tokens", prompt_tokens)
                             completion_tokens = llm_event.get("completion_tokens", completion_tokens)
@@ -364,9 +402,15 @@ async def chat(
                         prompt_tokens = llm.usage["prompt_tokens"]
                         completion_tokens = llm.usage["completion_tokens"]
                     if not returned_calls:
+                        if _claims_no_search_results(step_text) and _search_has_results(last_search_data):
+                            step_text = _search_fallback_text(last_search_data, requested_search)
+                        if step_text:
+                            yield _frame("token", {"text": step_text})
                         messages.append({"role": "assistant", "content": step_text})
                         break
 
+                    if step_text:
+                        yield _frame("token", {"text": step_text})
                     for call in returned_calls:
                         call["id"] = tool_call_id(call.get("id"))
                     messages.append({
@@ -385,6 +429,7 @@ async def chat(
                         ],
                     })
                     model_messages = [context_message, *messages]
+                    stop_after_search = False
                     for call in returned_calls:
                         name = call.get("name", "")
                         call_id = call["id"]
@@ -395,25 +440,102 @@ async def chat(
                             "name": name,
                             "arguments": arguments,
                         })
-                        validation_error = gateway.validate(name, arguments)
+                        repeated_or_excess_search = False
+                        if name == "search_restaurants":
+                            signature = json.dumps(arguments, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+                            repeated_or_excess_search = (
+                                signature in search_signatures or search_calls >= MAX_SEARCH_CALLS_PER_TURN
+                            )
+                            if repeated_or_excess_search:
+                                stop_after_search = True
+                            else:
+                                search_signatures.add(signature)
+                                search_calls += 1
+                                search_query = (
+                                    arguments.get("q") or arguments.get("query")
+                                    if isinstance(arguments, dict)
+                                    else None
+                                )
+                                if isinstance(search_query, str):
+                                    requested_search = requested_search or search_query
+                        if repeated_or_excess_search:
+                            validation_error = "search_limit_reached"
+                        else:
+                            validation_error = gateway.validate(name, arguments)
                         if validation_error:
                             outcome = {
                                 "ok": False,
                                 "error_code": validation_error,
-                                "message": "That tool call was not available or its arguments were invalid.",
+                                "message": (
+                                    "Search again only with broader stated constraints, or use the existing results and stop."
+                                    if validation_error == "search_limit_reached"
+                                    else "That tool call was not available or its arguments were invalid."
+                                ),
                                 "data": {"error": {"code": validation_error, "message": "invalid tool request"}},
                             }
                         else:
                             outcome = await gateway.call(name, arguments)
+                        primary_tool_result_emitted = False
+                        broadened_search_used = False
+                        if name == "search_restaurants" and outcome["ok"]:
+                            last_search_data = outcome["data"]
+                            search_query = arguments.get("q") or arguments.get("query")
+                            broader_arguments = _broader_search_arguments(arguments)
+                            if (
+                                not _search_has_results(last_search_data)
+                                and search_query
+                                and broader_arguments != arguments
+                                and search_calls < MAX_SEARCH_CALLS_PER_TURN
+                            ):
+                                broadened_search_used = True
+                                empty_summary = summarize(name, outcome)
+                                yield _frame("tool_result", {
+                                    "id": call_id,
+                                    "name": name,
+                                    "ok": True,
+                                    "error_code": None,
+                                    "summary": empty_summary,
+                                })
+                                primary_tool_result_emitted = True
+                                broader_id = tool_call_id(None)
+                                tool_calls_count += 1
+                                search_calls += 1
+                                broader_signature = json.dumps(
+                                    broader_arguments, sort_keys=True, separators=(",", ":"), ensure_ascii=False
+                                )
+                                search_signatures.add(broader_signature)
+                                yield _frame("tool_call", {
+                                    "id": broader_id,
+                                    "name": name,
+                                    "arguments": broader_arguments,
+                                    "source": "automatic_broad_search",
+                                })
+                                outcome = await gateway.call(name, broader_arguments)
+                                yield _frame("tool_result", {
+                                    "id": broader_id,
+                                    "name": name,
+                                    "ok": outcome["ok"],
+                                    "error_code": outcome["error_code"],
+                                    "summary": summarize(name, outcome),
+                                    "source": "automatic_broad_search",
+                                })
+                                if outcome["ok"]:
+                                    last_search_data = outcome["data"]
                         result_data = compact_result(name, outcome["data"])
+                        if broadened_search_used and isinstance(result_data, dict):
+                            result_data["search_note"] = (
+                                "The specific-item search returned no matches. "
+                                "These results come from one broader search with the other filters preserved."
+                            )
                         summary = summarize(name, outcome)
-                        yield _frame("tool_result", {
-                            "id": call_id,
-                            "name": name,
-                            "ok": outcome["ok"],
-                            "error_code": outcome["error_code"],
-                            "summary": summary,
-                        })
+                        if not primary_tool_result_emitted:
+                            yield _frame("tool_result", {
+                                "id": call_id,
+                                "name": name,
+                                "ok": outcome["ok"],
+                                "error_code": outcome["error_code"],
+                                "summary": summary,
+                            })
                         if outcome["ok"] and name in {"add_to_cart", "view_cart"}:
                             yield _frame("cart", outcome["data"])
                         if outcome["ok"] and name == "preview_order":
@@ -432,6 +554,11 @@ async def chat(
                         })
                         model_messages = [context_message, *messages]
                     _save_conversation(conversation_id, user.id, messages, pending)
+                    if stop_after_search:
+                        fallback_text = _search_fallback_text(last_search_data, requested_search)
+                        yield _frame("token", {"text": fallback_text})
+                        messages.append({"role": "assistant", "content": fallback_text})
+                        break
                 else:
                     fallback_text = "Sorry, I couldn't finish that safely. Please try a simpler request."
                     yield _frame("token", {"text": fallback_text})

@@ -108,6 +108,111 @@ def test_scripted_stream_contract_and_exactly_seven_tools(client, db_session, mo
     assert {"tool_calls", "llm_calls", "latency_ms", "prompt_tokens", "completion_tokens", "model"} <= set(done)
 
 
+def _search_gateway(monkeypatch, db_session):
+    import app.routers.genie as genie
+
+    class SearchGateway(FakeGateway):
+        searches = []
+
+        async def call(self, name, arguments):
+            if name != "search_restaurants":
+                return await super().call(name, arguments)
+            type(self).searches.append(dict(arguments))
+            if arguments.get("q") or arguments.get("query"):
+                return {"ok": True, "error_code": None, "message": "", "data": {"items": [], "total": 0}}
+            return {"ok": True, "error_code": None, "message": "", "data": {
+                "items": [{
+                    "id": "R001",
+                    "name": "South Cafe",
+                    "cuisine": "South Indian",
+                    "rating": 4.7,
+                    "eta_minutes": 25,
+                    "matching_dishes": [{
+                        "id": "D0001",
+                        "name": "Idli",
+                        "price": 100,
+                        "veg_type": "veg",
+                        "spice_level": 0,
+                        "eta_minutes": 25,
+                    }],
+                }],
+                "total": 1,
+            }}
+
+    _enable_test_mode(monkeypatch, db_session)
+    monkeypatch.setattr(genie, "MCPToolGateway", SearchGateway)
+    return SearchGateway
+
+
+def test_missing_restaurant_fallback_uses_only_broader_tool_results(client, db_session, monkeypatch):
+    SearchGateway = _search_gateway(monkeypatch, db_session)
+    response = _chat(client, _token(client), {
+        "message": "order from Not A Place",
+        "test_script": [
+            {"tool_calls": [{"name": "search_restaurants", "arguments": {
+                "city": "Bengaluru", "q": "Not A Place", "open_only": True, "limit": 20, "offset": 0,
+            }}]},
+            {"tool_calls": [{"name": "search_restaurants", "arguments": {
+                "city": "Bengaluru", "open_only": True, "limit": 20, "offset": 0,
+            }}]},
+        ],
+    })
+
+    rows = _events(response)
+    reply = "".join(data.get("text", "") for name, data in rows if name == "token")
+    assert SearchGateway.searches == [
+        {"city": "Bengaluru", "q": "Not A Place", "open_only": True, "limit": 20, "offset": 0},
+        {"city": "Bengaluru", "open_only": True, "limit": 20, "offset": 0},
+    ]
+    assert "couldn't find Not A Place" in reply
+    assert "Idli" in reply
+    assert "South Cafe" in reply
+
+
+def test_no_availability_claim_when_broader_search_returns_results(client, db_session, monkeypatch):
+    _search_gateway(monkeypatch, db_session)
+    response = _chat(client, _token(client, diet="jain", city="Bengaluru"), {
+        "message": "jain gluten-free options",
+        "test_script": [
+            {"tool_calls": [{"name": "search_restaurants", "arguments": {
+                "city": "Bengaluru", "q": "jain gluten-free", "open_only": True,
+            }}]},
+            {"text": "There are no options available."},
+        ],
+    })
+
+    rows = _events(response)
+    reply = "".join(data.get("text", "") for name, data in rows if name == "token")
+    assert any(data.get("source") == "automatic_broad_search" for name, data in rows if name == "tool_call")
+    assert "South Cafe" in reply
+    assert "Idli" in reply
+    assert "no options" not in reply.lower()
+
+
+def test_repeated_searches_stop_and_offer_a_real_alternative(client, db_session, monkeypatch):
+    SearchGateway = _search_gateway(monkeypatch, db_session)
+    response = _chat(client, _token(client, city="Delhi"), {
+        "message": "chicken biryani for two",
+        "test_script": [
+            {"tool_calls": [{"name": "search_restaurants", "arguments": {
+                "city": "Delhi", "q": "chicken biryani", "open_only": True,
+            }}]},
+            {"tool_calls": [{"name": "search_restaurants", "arguments": {
+                "city": "Delhi", "q": "chicken biryani", "open_only": True,
+            }}]},
+        ],
+    })
+
+    rows = _events(response)
+    reply = "".join(data.get("text", "") for name, data in rows if name == "token")
+    done = next(data for name, data in rows if name == "done")
+    assert len(SearchGateway.searches) == 2
+    assert done["llm_calls"] == 2
+    assert "Idli" in reply
+    assert "South Cafe" in reply
+    assert "couldn't find chicken biryani" in reply
+
+
 def test_model_cannot_call_place_order(client, db_session, monkeypatch):
     _enable_test_mode(monkeypatch, db_session)
     response = _chat(client, _token(client), {
