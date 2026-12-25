@@ -169,6 +169,81 @@ def test_broader_search_preserves_structured_and_query_only_limits():
     }
 
 
+def test_search_argument_sanitizer_removes_unprovided_filters_and_profile_terms():
+    from app.routers.genie import _sanitize_search_arguments
+
+    sanitized = _sanitize_search_arguments({
+        "q": "Jain veg gluten-free peanut-free paneer",
+        "max_price": 250,
+        "min_rating": 4.8,
+    }, "Jain veg gluten-free peanut-free paneer", None)
+    assert sanitized == {"q": "paneer"}
+
+    sanitized = _sanitize_search_arguments({
+        "query": "Jain gluten free paneer without peanuts",
+        "max_price": 450,
+        "min_rating": 4.2,
+    }, "Jain gluten free paneer under 300, rating at least 4.5 stars", 500)
+    assert sanitized == {"query": "paneer", "max_price": 300, "min_rating": 4.5}
+
+
+def test_profile_filtered_search_results_can_be_previewed(client, db_session, monkeypatch):
+    import app.routers.genie as genie
+
+    class ProfileSearchGateway(FakeGateway):
+        searches = []
+
+        async def call(self, name, arguments):
+            if name == "search_restaurants":
+                type(self).searches.append(dict(arguments))
+                return {"ok": True, "error_code": None, "message": "", "data": {"items": [{
+                    "id": "R001",
+                    "name": "Jain Kitchen",
+                    "cuisine": "Indian",
+                    "rating": 4.7,
+                    "eta_minutes": 25,
+                    "matching_dishes": [{
+                        "id": "D0001",
+                        "name": "Paneer Curry",
+                        "price": 250,
+                        "veg_type": "veg",
+                        "spice_level": 1,
+                        "eta_minutes": 25,
+                    }],
+                }], "total": 1}}
+            return await super().call(name, arguments)
+
+    _enable_test_mode(monkeypatch, db_session)
+    monkeypatch.setattr(genie, "MCPToolGateway", ProfileSearchGateway)
+    response = _chat(client, _token(client, diet="jain", allergens=["peanut"]), {
+        "message": "Jain veg gluten free peanut-free paneer",
+        "test_script": [
+            {"tool_calls": [{"name": "search_restaurants", "arguments": {
+                "q": "Jain veg gluten-free peanut-free paneer",
+                "query": "Jain gluten free paneer",
+                "max_price": 200,
+                "min_rating": 4.8,
+            }}]},
+            {"tool_calls": [{"name": "preview_order", "arguments": {}}]},
+        ],
+    })
+
+    rows = _events(response)
+    search_call = next(data for name, data in rows if name == "tool_call" and data["name"] == "search_restaurants")
+    preview_result = next(data for name, data in rows if name == "tool_result" and data["name"] == "preview_order")
+    assert search_call["arguments"] == {
+        "q": "paneer",
+        "query": "paneer",
+        "max_price": 500,
+    }
+    assert ProfileSearchGateway.searches == [search_call["arguments"]]
+    assert preview_result["ok"] is True
+    assert not any(
+        data.get("error_code") == "alternative_requires_consent"
+        for name, data in rows if name == "tool_result"
+    )
+
+
 def test_missing_restaurant_fallback_uses_only_broader_tool_results(client, db_session, monkeypatch):
     SearchGateway = _search_gateway(monkeypatch, db_session)
     response = _chat(client, _token(client), {

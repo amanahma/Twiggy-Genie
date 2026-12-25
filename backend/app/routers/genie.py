@@ -34,6 +34,7 @@ from app.genie.llm import GroqLLM, LLMError
 from app.genie.prompt import SYSTEM_PROMPT
 from app.models import GenieConversation
 from app.security import current_user
+from app.services.profile import ALLERGEN_ALIASES, DIET_ALIASES, VALID_ALLERGENS
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/genie", tags=["genie"])
@@ -119,6 +120,83 @@ _CUISINE_WITH_FOOD = re.compile(
     r"([A-Za-z][A-Za-z -]{0,30}?)\s+food\b",
     re.IGNORECASE,
 )
+_SEARCH_FILTER_TERMS = (
+    set(DIET_ALIASES)
+    | set(ALLERGEN_ALIASES)
+    | set(VALID_ALLERGENS)
+    | {
+        "gluten free",
+        "dairy free",
+        "lactose free",
+        "peanut free",
+        "nut free",
+        "egg free",
+        "shellfish free",
+        "soy free",
+    }
+)
+_SEARCH_FILTER_TEXT = re.compile(
+    r"(?<!\w)(?:(?:no|without|avoid|exclude|allergic(?:\s+to)?|allergy(?:\s+to)?|"
+    r"intolerant(?:\s+to)?|intolerance(?:\s+to)?|low)\s+)?(?:"
+    + "|".join(
+        r"[\s_-]+".join(re.escape(part) for part in re.split(r"[\s_-]+", term))
+        for term in sorted(_SEARCH_FILTER_TERMS, key=len, reverse=True)
+    )
+    + r")(?:[\s_-]+free)?(?!\w)",
+    re.IGNORECASE,
+)
+_MIN_RATING = re.compile(
+    r"\b(?:rating|rated|min(?:imum)?(?:\s+rating)?)\s*(?:(?:of|is)\s+)?"
+    r"(?:(?:at least|above|over|>=|>)\s*)?(\d(?:\.\d+)?)\s*(?:stars?|/5)?\b|"
+    r"\b(?:at least|above|over)\s+(\d(?:\.\d+)?)\s*(?:stars?|/5)?\s*(?:rating)?\b|"
+    r"\b(\d(?:\.\d+)?)\s*(?:\+|/5)?\s*(?:stars?|rating)\b",
+    re.IGNORECASE,
+)
+
+
+def _search_text_without_profile_filters(text: str) -> str:
+    text = _SEARCH_FILTER_TEXT.sub(" ", text)
+    return re.sub(r"\s+", " ", text).strip(" \t,;:-")
+
+
+def _explicit_min_rating(text: str) -> float | None:
+    match = _MIN_RATING.search(text)
+    if not match:
+        return None
+    rating = float(next(value for value in match.groups() if value is not None))
+    return rating if 0 <= rating <= 5 else None
+
+
+def _sanitize_search_arguments(arguments: dict, user_request: str, profile_budget: int | None) -> dict:
+    sanitized = dict(arguments)
+    for key in ("q", "query"):
+        value = sanitized.get(key)
+        if isinstance(value, str):
+            clean_value = _search_text_without_profile_filters(value)
+            if clean_value:
+                sanitized[key] = clean_value
+            else:
+                sanitized.pop(key)
+
+    stated_max_price = _stated_search_limits(user_request).get("max_price")
+    price_caps = [
+        value for value in (profile_budget, stated_max_price)
+        if isinstance(value, int) and value >= 0
+    ]
+    allowed_max_price = min(price_caps) if price_caps else None
+    if "max_price" in sanitized:
+        if allowed_max_price is None:
+            sanitized.pop("max_price")
+        else:
+            sanitized["max_price"] = allowed_max_price
+
+    if "min_rating" in sanitized:
+        requested_rating = _explicit_min_rating(user_request)
+        if requested_rating is None:
+            sanitized.pop("min_rating")
+        else:
+            sanitized["min_rating"] = requested_rating
+    return sanitized
 
 
 def _stated_search_limits(text: str) -> dict:
@@ -201,7 +279,11 @@ def _stated_search_limits(text: str) -> dict:
 
 def _broader_search_arguments(arguments: dict, user_request: str) -> dict:
     broader = {key: value for key, value in arguments.items() if key not in {"q", "query"}}
-    sources = [user_request, arguments.get("q") or "", arguments.get("query") or ""]
+    sources = [
+        _search_text_without_profile_filters(user_request),
+        arguments.get("q") or "",
+        arguments.get("query") or "",
+    ]
     stated = {}
     for source in sources:
         for key, value in _stated_search_limits(source).items():
@@ -587,6 +669,12 @@ async def chat(
                         yield _frame("token", {"text": step_text})
                     for call in returned_calls:
                         call["id"] = tool_call_id(call.get("id"))
+                        if call.get("name") == "search_restaurants" and isinstance(call.get("arguments"), dict):
+                            call["arguments"] = _sanitize_search_arguments(
+                                call["arguments"],
+                                body.message or "",
+                                profile_context.get("budget"),
+                            )
                     messages.append({
                         "role": "assistant",
                         "content": step_text or None,
@@ -668,7 +756,11 @@ async def chat(
                                 specific_search_empty = not _search_has_results(last_search_data)
                             if not search_query and specific_search_seen and specific_search_empty and _search_has_results(last_search_data):
                                 broader_results_are_suggestions = True
-                            broader_arguments = _broader_search_arguments(arguments, body.message or "")
+                            broader_arguments = _sanitize_search_arguments(
+                                _broader_search_arguments(arguments, body.message or ""),
+                                body.message or "",
+                                profile_context.get("budget"),
+                            )
                             if (
                                 not _search_has_results(last_search_data)
                                 and search_query
