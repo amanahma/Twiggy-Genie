@@ -187,6 +187,20 @@ def test_search_argument_sanitizer_removes_unprovided_filters_and_profile_terms(
     assert sanitized == {"query": "paneer", "max_price": 300, "min_rating": 4.5}
 
 
+def test_spicy_order_maps_to_spice_filter_not_dish_query():
+    from app.routers.genie import _sanitize_search_arguments
+
+    sanitized = _sanitize_search_arguments(
+        {"q": "something spicy", "max_price": 500},
+        "order something spicy under 300",
+        500,
+    )
+    assert "q" not in sanitized
+    assert "query" not in sanitized
+    assert sanitized["spice_min"] == 3
+    assert sanitized["max_price"] == 300
+
+
 def test_profile_filtered_search_results_can_be_previewed(client, db_session, monkeypatch):
     import app.routers.genie as genie
 
@@ -242,6 +256,32 @@ def test_profile_filtered_search_results_can_be_previewed(client, db_session, mo
         data.get("error_code") == "alternative_requires_consent"
         for name, data in rows if name == "tool_result"
     )
+
+
+def test_order_something_spicy_under_300_adds_preview(client, db_session, monkeypatch):
+    SearchGateway = _search_gateway(monkeypatch, db_session)
+    response = _chat(client, _token(client), {
+        "message": "order something spicy under 300",
+        "test_script": [
+            {"tool_calls": [{"name": "search_restaurants", "arguments": {
+                "q": "something spicy",
+                "max_price": 500,
+            }}]},
+            {"tool_calls": [{"name": "add_to_cart", "arguments": {
+                "dish_id": "D0001",
+                "quantity": 1,
+                "mode": "add",
+            }}]},
+            {"tool_calls": [{"name": "preview_order", "arguments": {}}]},
+        ],
+    })
+
+    rows = _events(response)
+    search_call = next(data for name, data in rows if name == "tool_call" and data["name"] == "search_restaurants")
+    preview_result = next(data for name, data in rows if name == "tool_result" and data["name"] == "preview_order")
+    assert search_call["arguments"] == {"spice_min": 3, "max_price": 300}
+    assert SearchGateway.searches == [search_call["arguments"]]
+    assert preview_result["ok"] is True
 
 
 def test_missing_restaurant_fallback_uses_only_broader_tool_results(client, db_session, monkeypatch):

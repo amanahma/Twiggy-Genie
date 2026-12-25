@@ -63,6 +63,16 @@ const SAMPLES = [
 const ORDER_STAGES = ["PLACED", "ACCEPTED", "PREPARING", "OUT_FOR_DELIVERY", "DELIVERED"];
 const ORDER_LABELS = ["Placed", "Accepted", "Preparing", "Out for delivery", "Delivered"];
 
+function renderBoldText(text: string) {
+  const parts = text.split(/(\*\*[^*]+\*\*)/g);
+  return parts.map((part, index) => {
+    if (part.startsWith("**") && part.endsWith("**")) {
+      return <strong key={index}>{part.slice(2, -2)}</strong>;
+    }
+    return <span key={index}>{part}</span>;
+  });
+}
+
 export default function GeniePage() {
   const [conversationId, setConversationId] = useState("");
   const [messages, setMessages] = useState<Message[]>([]);
@@ -301,7 +311,7 @@ export default function GeniePage() {
               </div>}
               {messages.map((message) => <div className={`genie-message genie-message-${message.role}`} key={message.id}>
                 {message.role === "assistant" && <span className="genie-avatar" aria-hidden="true">G</span>}
-                <div className="genie-bubble">{message.text || (running && message.role === "assistant" ? <span className="genie-thinking">Genie is thinking…</span> : null)}</div>
+                <div className="genie-bubble">{message.text ? (message.role === "assistant" ? renderBoldText(message.text) : message.text) : (running && message.role === "assistant" ? <span className="genie-thinking">Genie is thinking…</span> : null)}</div>
               </div>)}
               {traces.length > 0 && <div className="genie-traces" aria-label="Tool activity">
                 {traces.map((trace) => <details className={`genie-trace genie-trace-${trace.status}`} key={trace.id}>

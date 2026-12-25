@@ -153,9 +153,34 @@ _MIN_RATING = re.compile(
     re.IGNORECASE,
 )
 
+_DESCRIPTIVE_SEARCH_TERMS = re.compile(
+    r"(?<!\w)(?:something|some|spicy|hot|very\s+spicy|extra\s+spicy|mild|"
+    r"less\s+spicy|low\s+spice|light|cheap|quick|fast|breakfast|lunch|dinner|"
+    r"meal|snack|drink|dessert|sweets?|beverage)(?!\w)",
+    re.IGNORECASE,
+)
+
 
 def _search_text_without_profile_filters(text: str) -> str:
     text = _SEARCH_FILTER_TEXT.sub(" ", text)
+    text = _DESCRIPTIVE_SEARCH_TERMS.sub(" ", text)
+    return re.sub(r"\s+", " ", text).strip(" \t,;:-")
+
+
+def _search_text_for_dish_name(text: str) -> str:
+    text = _search_text_without_profile_filters(text)
+    text = _PRICE_MAX.sub(" ", text)
+    text = _PRICE_MIN.sub(" ", text)
+    text = _PRICE_RANGE.sub(" ", text)
+    text = _ETA_MAX.sub(" ", text)
+    text = _SPICE_LEVEL.sub(" ", text)
+    text = _MIN_RATING.sub(" ", text)
+    text = re.sub(
+        r"\b(?:order|get|find|please|me|under|below|within)\b",
+        " ",
+        text,
+        flags=re.IGNORECASE,
+    )
     return re.sub(r"\s+", " ", text).strip(" \t,;:-")
 
 
@@ -172,13 +197,14 @@ def _sanitize_search_arguments(arguments: dict, user_request: str, profile_budge
     for key in ("q", "query"):
         value = sanitized.get(key)
         if isinstance(value, str):
-            clean_value = _search_text_without_profile_filters(value)
+            clean_value = _search_text_for_dish_name(value)
             if clean_value:
                 sanitized[key] = clean_value
             else:
                 sanitized.pop(key)
 
-    stated_max_price = _stated_search_limits(user_request).get("max_price")
+    stated_limits = _stated_search_limits(user_request)
+    stated_max_price = stated_limits.get("max_price")
     price_caps = [
         value for value in (profile_budget, stated_max_price)
         if isinstance(value, int) and value >= 0
@@ -189,6 +215,12 @@ def _sanitize_search_arguments(arguments: dict, user_request: str, profile_budge
             sanitized.pop("max_price")
         else:
             sanitized["max_price"] = allowed_max_price
+    elif stated_max_price is not None:
+        sanitized["max_price"] = stated_max_price
+
+    for key in ("spice_min", "spice_max"):
+        if key in stated_limits:
+            sanitized[key] = stated_limits[key]
 
     if "min_rating" in sanitized:
         requested_rating = _explicit_min_rating(user_request)
@@ -280,6 +312,7 @@ def _stated_search_limits(text: str) -> dict:
 def _broader_search_arguments(arguments: dict, user_request: str) -> dict:
     broader = {key: value for key, value in arguments.items() if key not in {"q", "query"}}
     sources = [
+        user_request,
         _search_text_without_profile_filters(user_request),
         arguments.get("q") or "",
         arguments.get("query") or "",
