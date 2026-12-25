@@ -18,6 +18,12 @@ Baseline: `baseline-20261225T063810Z-461496`
 | 29 | Confirm-before-order preview for chicken biryani | Asked for a higher price instead of previewing | The model treated a limit as inferred instead of acting within the supplied profile | Strengthened "act when specific enough" guidance |
 | 30 | Jain, gluten-free result | Asked for cuisine instead of acting | The missing cuisine was inferred too narrowly; known diet, city, and budget are sufficient | Strengthened clarification rules so only genuinely order-changing details are asked |
 
+## Jain, gluten-free (intents 9, 16, 23, 30)
+In the final run Genie asked a clarifying question without searching, and added nothing.
+The judge counts this as a failure because it requires a preview or order. The score is unchanged.
+Intent 9 passed in an earlier single run, so this behaviour varies between runs.
+Next improvement: search with the profile filters first, show 2-3 options, then ask.
+
 ## External service failures
 
 | Intents | Expected | Actual | Cause | Fix |
