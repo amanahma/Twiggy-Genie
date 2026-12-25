@@ -278,15 +278,6 @@ export default function GeniePage() {
   return (
     <>
       <a className="skip-link" href="#genie-chat">Skip to chat</a>
-      <header className="topbar">
-        <a className="brand" href="/">Twiggy Genie</a>
-        <nav className="nav" aria-label="Primary navigation">
-          <a href="/">Home</a>
-          <a href="/cart">Cart</a>
-          <a href="/orders">Orders</a>
-          <a className="button" href="/profile">Profile</a>
-        </nav>
-      </header>
       <main className="genie-page">
         <div className="genie-heading">
           <div>

@@ -126,4 +126,8 @@ footer { border-top:1px solid var(--border); }
 }
 @media(max-width:800px) {
   .nav a.genie-nav-link { display:block; color:var(--accent); font-weight:700; }
+  .nav a { display:inline-flex; }
+  .topbar { padding:0 12px; }
+  .nav { gap:8px; flex-wrap:wrap; justify-content:flex-end; }
+  .nav a, .nav button { font-size:.8rem; }
 }

@@ -21,15 +21,6 @@ export default function Home() {
   return (
     <>
       <a className="skip-link" href="#main">Skip to content</a>
-      <header className="topbar">
-        <a className="brand" href="/">Twiggy Genie</a>
-        <nav className="nav" aria-label="Primary navigation">
-          <a href="#search">Search</a><a href="#how">How it works</a><a href="#faq">Safety FAQ</a>
-          <a className="genie-nav-link" href="/genie">Genie chat</a>
-          <a className="button" href="/login">Sign in</a>
-          <a className="button button-primary" href="/restaurant/R001">Start ordering</a>
-        </nav>
-      </header>
       <main id="main">
         <section className="hero" id="search">
           <h1>Order what you actually want, safely.</h1>
