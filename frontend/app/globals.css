@@ -136,3 +136,55 @@ footer { border-top:1px solid var(--border); }
   .nav { gap:8px; flex-wrap:wrap; justify-content:flex-end; }
   .nav a, .nav button { font-size:.8rem; }
 }
+
+/* ===== UI polish: delete from here down to undo ===== */
+html { scroll-padding-top: 90px; }
+
+/* solid top bar, full width, so text no longer shows through */
+.topbar { background: var(--bg); box-shadow: 0 0 0 100vmax var(--bg); clip-path: inset(0 -100vmax); }
+.nav a { transition: color .2s; }
+.nav a:hover { color: var(--accent); }
+
+/* warm glow that drifts slowly behind the page */
+body::before {
+  content: ""; position: fixed; inset: 0; z-index: -1; pointer-events: none;
+  background:
+    radial-gradient(40vmax 30vmax at 12% 8%, color-mix(in srgb, var(--accent) 16%, transparent), transparent 70%),
+    radial-gradient(35vmax 30vmax at 92% 35%, color-mix(in srgb, var(--warn) 12%, transparent), transparent 70%);
+  animation: tg-drift 16s ease-in-out infinite alternate;
+}
+@keyframes tg-drift { to { transform: translate(3vw, 4vh) scale(1.08); } }
+
+/* headline and chat messages arrive */
+.hero h1, .genie-message { animation: tg-rise .45s ease-out backwards; }
+@keyframes tg-rise { from { opacity: 0; transform: translateY(14px); } }
+
+/* buttons, chips and cards respond */
+.button, .chip, .genie-sample { transition: transform .15s, box-shadow .2s, border-color .2s; }
+.button:hover:not(:disabled), .chip:hover, .genie-sample:hover { transform: translateY(-2px); border-color: var(--accent); }
+.button-primary:hover:not(:disabled) { box-shadow: 0 8px 22px color-mix(in srgb, var(--accent) 35%, transparent); }
+.button:disabled { opacity: .55; cursor: not-allowed; }
+.card:hover { border-color: color-mix(in srgb, var(--accent) 55%, var(--border)); }
+.genie-chat-panel:hover, .genie-side-card:hover { transform: none; } /* keep the chat still */
+
+/* fields */
+input:focus, select:focus, textarea:focus { border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 25%, transparent); }
+
+/* profile form as a card */
+main form:has(select) { display: grid; gap: 18px; max-width: 520px; padding: 28px; background: var(--surface); border: 1px solid var(--border); border-radius: 20px; }
+main form:has(select) label { display: grid; grid-template-columns: 110px 1fr; align-items: center; gap: 12px; }
+@media (max-width: 520px) { main form:has(select) label { grid-template-columns: 1fr; gap: 6px; } }
+
+/* FAQ opens softly */
+.faq summary { cursor: pointer; }
+.faq details[open] > :not(summary) { animation: tg-rise .3s ease-out; }
+
+/* Genie button bobs */
+.genie-fab { animation: tg-bob 2.8s ease-in-out infinite; }
+.genie-fab:hover { animation-play-state: paused; }
+@keyframes tg-bob { 50% { translate: 0 -7px; } }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
+}
+
