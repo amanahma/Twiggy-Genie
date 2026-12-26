@@ -336,8 +336,8 @@ You can sign up with your own account.
  
 | Tool | Used for |
 |---|---|
-| Claude | Planning, phase prompts, verification scripts, eval judge, debugging help, UI styling, voice buttons |
-| GitHub Copilot (agent mode) | Most backend, MCP, Genie and frontend code, tests and docs |
+| Claude | verification scripts, debugging help, UI styling, voice buttons |
+| GitHub Copilot (agent mode) | Most backend, frontend code, tests and docs |
 | Groq `openai/gpt-oss-120b` | The model Genie runs on |
  
 I ran the checks, deployed the app and tested it by hand. Problems found this way are recorded in [docs/EVAL_LOG.md](docs/EVAL_LOG.md).
