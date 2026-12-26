@@ -4,6 +4,7 @@ import { FormEvent, KeyboardEvent, useEffect, useRef, useState } from "react";
 import { api } from "../api";
 import { ServerEvent, StreamError, streamSSE } from "../../lib/sse";
 import { clearSavedGenieChat, getGenieChatStorageKey } from "../../lib/genieChatStorage";
+import VoiceControls from "./VoiceControls";
 
 type CartItem = {
   dish_id: string;
@@ -343,6 +344,8 @@ export default function GeniePage() {
 
   const progressIndex = order ? ORDER_STAGES.indexOf(order.status) : -1;
   const budgetPercent = cart && cart.budget > 0 ? Math.min(100, (cart.total / cart.budget) * 100) : 0;
+  const lastMessage = messages[messages.length - 1];
+  const lastReply = lastMessage?.role === "assistant" ? lastMessage.text : "";
 
   return (
     <>
@@ -395,6 +398,7 @@ export default function GeniePage() {
                 <textarea id="genie-input" value={input} onChange={(event) => setInput(event.target.value)} onKeyDown={inputKeyDown} placeholder="What are you craving?" disabled={running} rows={2} />
                 <div className="genie-compose-actions">
                   <span className="muted">Enter to send · Shift+Enter for a new line</span>
+                  <VoiceControls running={running} reply={lastReply} onTranscript={setInput} onError={setError} />
                   {running ? <button className="button" type="button" onClick={() => chatController.current?.abort()}>Stop</button> :
                     <button className="button button-primary" type="submit" disabled={!input.trim()}>Send</button>}
                 </div>
