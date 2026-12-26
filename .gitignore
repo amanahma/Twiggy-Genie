@@ -12,3 +12,8 @@ verify/logs/
 verify/last_results.json
 verify/last_failures.txt
 verify/NEXT_PROMPT.md
+
+clean_output/
+evals/results/*.partial.jsonl
+evals/results/smoke*
+verify/last_failures*.txt
