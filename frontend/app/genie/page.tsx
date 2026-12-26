@@ -4,7 +4,7 @@ import { FormEvent, KeyboardEvent, useEffect, useRef, useState } from "react";
 import { api } from "../api";
 import { ServerEvent, StreamError, streamSSE } from "../../lib/sse";
 import { clearSavedGenieChat, getGenieChatStorageKey } from "../../lib/genieChatStorage";
-import VoiceControls from "./VoiceControls";
+import { MicButton, SpeakButton } from "./VoiceControls";
 
 type CartItem = {
   dish_id: string;
@@ -374,7 +374,10 @@ export default function GeniePage() {
               </div>}
               {messages.map((message) => <div className={`genie-message genie-message-${message.role}`} key={message.id}>
                 {message.role === "assistant" && <span className="genie-avatar" aria-hidden="true">G</span>}
-                <div className="genie-bubble">{message.text ? (message.role === "assistant" ? renderBoldText(message.text) : message.text) : (running && message.role === "assistant" ? <span className="genie-thinking">Genie is thinking…</span> : null)}</div>
+                <div className={message.role === "assistant" ? "genie-reply" : "genie-own"}>
+                  <div className="genie-bubble">{message.text ? (message.role === "assistant" ? renderBoldText(message.text) : message.text) : (running && message.role === "assistant" ? <span className="genie-thinking">Genie is thinking…</span> : null)}</div>
+                  {message.role === "assistant" && message.text && !(running && message.id === lastMessage?.id) && <SpeakButton text={message.text} />}
+                </div>
               </div>)}
               {traces.length > 0 && <div className="genie-traces" aria-label="Tool activity">
                 {traces.map((trace) => <details className={`genie-trace genie-trace-${trace.status}`} key={trace.id}>
@@ -395,10 +398,12 @@ export default function GeniePage() {
               </div>
               <form onSubmit={submit}>
                 <label className="sr-only" htmlFor="genie-input">Message Genie</label>
-                <textarea id="genie-input" value={input} onChange={(event) => setInput(event.target.value)} onKeyDown={inputKeyDown} placeholder="What are you craving?" disabled={running} rows={2} />
+                <div className="genie-input-wrap">
+                  <textarea id="genie-input" value={input} onChange={(event) => setInput(event.target.value)} onKeyDown={inputKeyDown} placeholder="What are you craving?" disabled={running} rows={2} />
+                  <MicButton disabled={running} onTranscript={setInput} onError={setError} />
+                </div>
                 <div className="genie-compose-actions">
                   <span className="muted">Enter to send · Shift+Enter for a new line</span>
-                  <VoiceControls running={running} reply={lastReply} onTranscript={setInput} onError={setError} />
                   {running ? <button className="button" type="button" onClick={() => chatController.current?.abort()}>Stop</button> :
                     <button className="button button-primary" type="submit" disabled={!input.trim()}>Send</button>}
                 </div>
