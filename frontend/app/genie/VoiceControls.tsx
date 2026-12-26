@@ -12,51 +12,31 @@ type Recognition = {
   onend: (() => void) | null;
 };
 
-type Props = {
-  running: boolean;
-  reply: string; // Genie's latest reply, or "" if there is none
-  onTranscript: (text: string) => void;
-  onError: (message: string) => void;
-};
-
 function getRecognition(): (new () => Recognition) | undefined {
   const w = window as unknown as Record<string, new () => Recognition>;
   return w.SpeechRecognition || w.webkitSpeechRecognition;
 }
 
-export default function VoiceControls({ running, reply, onTranscript, onError }: Props) {
-  const [canListen, setCanListen] = useState(false);
-  const [listening, setListening] = useState(false);
-  const [speakOn, setSpeakOn] = useState(false);
-  const recognition = useRef<Recognition | null>(null);
-  const wasRunning = useRef(false);
+const icon = {
+  width: 18, height: 18, viewBox: "0 0 24 24", fill: "none", stroke: "currentColor",
+  strokeWidth: 2, strokeLinecap: "round" as const, strokeLinejoin: "round" as const,
+};
 
-  // Check browser support, and stop everything when leaving the page
+export function MicButton({ disabled, onTranscript, onError }: {
+  disabled: boolean;
+  onTranscript: (text: string) => void;
+  onError: (message: string) => void;
+}) {
+  const [supported, setSupported] = useState(false);
+  const [listening, setListening] = useState(false);
+  const recognition = useRef<Recognition | null>(null);
+
   useEffect(() => {
-    setCanListen(Boolean(getRecognition()));
-    return () => {
-      recognition.current?.abort();
-      window.speechSynthesis?.cancel();
-    };
+    setSupported(Boolean(getRecognition()));
+    return () => recognition.current?.abort();
   }, []);
 
-  // Speak once, when a reply has finished streaming
-  useEffect(() => {
-    if (wasRunning.current && !running && speakOn && reply && window.speechSynthesis) {
-      window.speechSynthesis.cancel();
-      const speech = new SpeechSynthesisUtterance(reply.replace(/\*\*/g, "").replace(/₹\s?(\d+)/g, "$1 rupees"));
-      speech.lang = "en-IN";
-      window.speechSynthesis.speak(speech);
-    }
-    wasRunning.current = running;
-  }, [running, reply, speakOn]);
-
-  // New chat clears the reply, so stop talking
-  useEffect(() => {
-    if (!reply) window.speechSynthesis?.cancel();
-  }, [reply]);
-
-  function toggleMic() {
+  function toggle() {
     if (listening) {
       recognition.current?.abort();
       return;
@@ -78,23 +58,54 @@ export default function VoiceControls({ running, reply, onTranscript, onError }:
     listener.start();
   }
 
-  function toggleSpeaker() {
-    if (speakOn) window.speechSynthesis?.cancel();
-    setSpeakOn(!speakOn);
+  if (!supported) return null;
+  return (
+    <button type="button" className={listening ? "genie-mic listening" : "genie-mic"} onClick={toggle} disabled={disabled}
+      aria-pressed={listening} aria-label={listening ? "Stop listening" : "Speak your order"} title="Speak your order">
+      <svg {...icon} aria-hidden="true">
+        <rect x="9" y="3" width="6" height="11" rx="3" />
+        <path d="M5 11a7 7 0 0 0 14 0M12 18v3" />
+      </svg>
+    </button>
+  );
+}
+
+export function SpeakButton({ text }: { text: string }) {
+  const [speaking, setSpeaking] = useState(false);
+  const active = useRef(false);
+
+  useEffect(() => () => {
+    if (active.current) window.speechSynthesis?.cancel();
+  }, []);
+
+  function toggle() {
+    if (!window.speechSynthesis) return;
+    const wasSpeaking = active.current;
+    window.speechSynthesis.cancel();
+    if (wasSpeaking) {
+      active.current = false;
+      setSpeaking(false);
+      return;
+    }
+    const speech = new SpeechSynthesisUtterance(text.replace(/\*\*/g, "").replace(/₹\s?(\d+)/g, "$1 rupees"));
+    speech.lang = "en-IN";
+    speech.onend = speech.onerror = () => {
+      active.current = false;
+      setSpeaking(false);
+    };
+    active.current = true;
+    setSpeaking(true);
+    window.speechSynthesis.speak(speech);
   }
 
   return (
-    <div style={{ display: "flex", gap: 8 }}>
-      {canListen && (
-        <button type="button" className={listening ? "button button-primary" : "button"} onClick={toggleMic} disabled={running}
-          aria-pressed={listening} aria-label={listening ? "Stop listening" : "Speak your order"}>
-          {listening ? "⏹️" : "🎤"}
-        </button>
-      )}
-      <button type="button" className="button" onClick={toggleSpeaker}
-        aria-pressed={speakOn} aria-label={speakOn ? "Turn voice replies off" : "Turn voice replies on"}>
-        {speakOn ? "🔊" : "🔇"}
-      </button>
-    </div>
+    <button type="button" className="genie-speak" onClick={toggle}
+      aria-label={speaking ? "Stop reading" : "Read aloud"} title={speaking ? "Stop reading" : "Read aloud"}>
+      <svg {...icon} aria-hidden="true">
+        {speaking
+          ? <rect x="7" y="7" width="10" height="10" rx="1" />
+          : <path d="M4 9v6h4l5 4V5L8 9H4zM17 8.5a5 5 0 0 1 0 7M19.5 6a9 9 0 0 1 0 12" />}
+      </svg>
+    </button>
   );
 }
