@@ -309,4 +309,37 @@ python verify/verify_phase1.py --base https://<my-url> --data twiggy_genie_v1 --
 - [RULES.md](RULES.md): safety rules
 - [docs/DECISIONS.md](docs/DECISIONS.md): decisions made while building
 - [docs/EVAL_LOG.md](docs/EVAL_LOG.md): eval failures and fixes
+
+## Test login
+ 
+Web app: https://twiggy-genie-five-ruby.vercel.app
+
+You can sign up with your own account.
+ 
+## Feature status
+ 
+| Feature | Status |
+|---|---|
+| Sign up, login, profile (address, diet, allergens, budget) | Done |
+| Commerce API, ETA, closed restaurants, order lifecycle | Done |
+| MCP server with 8 tools and per-user tokens | Done |
+| Genie chat: streaming, tool trace, live cart, confirm before ordering | Done |
+| Multi-turn edits ("make it two", "swap for less spicy") | Partly tested |
+| Guardrails for profile diet and allergens, over ₹2,000, injected text | Done |
+| Allergies mentioned only in chat | Rely on the model, not enforced in code |
+| Evals | Done, 18/30, 0 violations |
+| Live order tracking | Done |
+| Voice (speech in and out, best in Chrome) | Done (bonus) |
+| Order preference memory, Hinglish, group orders, weather suggestions | Not built |
+ 
+## AI usage log
+ 
+| Tool | Used for |
+|---|---|
+| Claude | Planning, phase prompts, verification scripts, eval judge, debugging help, UI styling, voice buttons |
+| GitHub Copilot (agent mode) | Most backend, MCP, Genie and frontend code, tests and docs |
+| Groq `openai/gpt-oss-120b` | The model Genie runs on |
+ 
+I ran the checks, deployed the app and tested it by hand. Problems found this way are recorded in [docs/EVAL_LOG.md](docs/EVAL_LOG.md).
+ 
  
