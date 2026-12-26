@@ -1,5 +1,37 @@
 # Architecture
-
+## Diagram
+ 
+```mermaid
+flowchart LR
+  C[MCP clients] -->|bearer token| M[MCP server /mcp]
+  W[Next.js web app on Vercel] --> R[REST API]
+  W --> G[Genie agent]
+  G -->|MCP| M
+  G --> L[Groq LLM]
+  G --> P[Confirmation gate]
+  M --> S[Services and rules.py]
+  R --> S
+  P --> S
+  S --> D[(Neon Postgres)]
+```
+ 
+## Data model
+ 
+```mermaid
+erDiagram
+  users ||--|| profiles : has
+  users ||--o{ api_tokens : owns
+  users ||--o| carts : has
+  users ||--o{ genie_conversations : has
+  users ||--o{ confirmations : requests
+  users ||--o{ orders : places
+  restaurants ||--o{ dishes : serves
+  carts ||--o{ cart_items : contains
+  dishes ||--o{ cart_items : in
+  confirmations ||--o| orders : authorises
+  orders ||--o{ order_items : contains
+```
+ 
 ## Components
 
 - **FastAPI backend** exposes authentication, profiles, restaurant catalog, carts, orders, MCP, and Genie chat APIs.
