@@ -188,3 +188,17 @@ main form:has(select) label { display: grid; grid-template-columns: 110px 1fr; a
   *, *::before { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
 }
 
+
+/* voice buttons */
+.genie-reply { display:flex; flex-direction:column; align-items:flex-start; min-width:0; max-width:min(86%,680px); }
+.genie-reply .genie-bubble { max-width:100%; }
+.genie-own { display:flex; justify-content:flex-end; min-width:0; max-width:86%; }
+.genie-own .genie-bubble { max-width:100%; }
+.genie-speak, .genie-mic { display:grid; place-items:center; width:34px; height:34px; border:0; border-radius:8px; background:transparent; color:var(--muted); cursor:pointer; }
+.genie-speak:hover, .genie-mic:hover:not(:disabled) { background:var(--border); color:var(--text); }
+.genie-speak { margin-top:4px; }
+.genie-input-wrap { position:relative; }
+.genie-input-wrap textarea { padding-right:52px; }
+.genie-mic { position:absolute; right:10px; bottom:14px; }
+.genie-mic.listening { background:var(--accent); color:#fff; }
+.genie-mic:disabled { opacity:.5; cursor:not-allowed; }
